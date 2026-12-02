@@ -5,6 +5,7 @@ import {
   Trash2, User, X, type LucideIcon,
 } from "lucide-react";
 import { api, post } from "./api";
+import { copyText } from "./copy";
 import { useStructureActions } from "./structure-actions";
 import { OrganizationBrowse } from "./OrganizationBrowse";
 import { ContentsDialog } from "./ContentsDialog";
@@ -281,7 +282,7 @@ export function StructureWorkspace({selecting=false,selectedIds=[],onSelecting,o
             <input aria-label="View name" value={viewName} maxLength={80} onChange={e=>setViewName(e.target.value)} placeholder="Name this view"/>
             <button className="btn btn-soft btn-sm" disabled={!viewName.trim()}>Save view</button>
           </form>
-          {viewLink&&<button type="button" className="menu-item" onClick={()=>void navigator.clipboard.writeText(viewLink()).then(()=>setViewNotice("Link copied")).catch(()=>setViewNotice("Could not copy. The address bar has this view's link."))}><Link size={15} aria-hidden="true"/>Copy view link</button>}
+          {viewLink&&<button type="button" className="menu-item" onClick={()=>void copyText(viewLink()).then(ok=>setViewNotice(ok?"Link copied":"Could not copy. The address bar has this view's link."))}><Link size={15} aria-hidden="true"/>Copy view link</button>}
           {viewNotice&&<p className="popover-note" role="status">{viewNotice}</p>}
         </>}
       </Popover>

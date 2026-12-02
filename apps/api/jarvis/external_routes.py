@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query
 from pydantic import Field
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
@@ -12,6 +12,7 @@ from . import agent_sessions as sessions
 from . import bot_access
 from . import external_service as service
 from .auth import Identity, authenticate
+from .bot_access import external_identity
 from .config import get_settings
 from .db import session_scope
 from .domain import DomainError, advisory, emit
@@ -72,12 +73,6 @@ def revoke_key(identity: UUID, user: User):
         advisory(db, "bot:" + row.id)
         row.revoked_at = row.revoked_at or now()
         return bot_access.public(row)
-
-
-async def external_identity(request: Request):
-    identity = await run_in_threadpool(bot_access.authenticate, request)
-    with bot_access.bind(identity):
-        yield identity
 
 
 Bot = Annotated[str, Depends(external_identity)]

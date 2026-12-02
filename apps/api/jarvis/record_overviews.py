@@ -350,7 +350,7 @@ def payload(material: Material, change: Change, previous: dict | None) -> dict:
 
 
 def request(material: Material, change: Change, previous: dict | None) -> dict:
-    from .memory_learning import EXTRACTION_MODEL
+    from .llm_gateway import EXTRACTION_MODEL
 
     schema = Overview.model_json_schema()
     return {
@@ -370,7 +370,7 @@ def request(material: Material, change: Change, previous: dict | None) -> dict:
 @feature("record_overviews")
 def ask(owner, body):
     from .agent_judge import cost
-    from .memory_learning import EXTRACTION_MODEL, extraction_request
+    from .llm_gateway import EXTRACTION_MODEL, extraction_request
 
     started = time.monotonic()
     try:

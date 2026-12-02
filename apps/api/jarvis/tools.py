@@ -5,9 +5,9 @@ from datetime import date
 from sqlalchemy import select
 
 from .db import session_scope
-from .domain import COMMANDS, NOT_NULL, DomainError, execute, owned, serial
+from .domain import COMMANDS, NOT_NULL, DomainError, execute, owned, serial, serial_notifications
 from .memory_service import semantic_search
-from .models import Memory, Note, Notification, Occurrence, Project, Schedule, Task
+from .models import Memory, Note, Notification, Project, Schedule, Task
 from .planner_schema import PlanRequest
 from .ui_control import dispatch, get_context
 
@@ -1067,17 +1067,7 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
                 .order_by(Notification.created_at.desc())
                 .limit(30)
             )
-            return {
-                "notifications": [
-                    {
-                        **serial(n),
-                        "schedule_id": db.get(Occurrence, n.occurrence_id).schedule_id
-                        if n.occurrence_id
-                        else None,
-                    }
-                    for n in rows
-                ]
-            }
+            return {"notifications": serial_notifications(db, rows)}
     if name == "task_list":
         from .task_tools import list_tasks
 

@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { Copy, ExternalLink, FolderInput, Trash2 } from "lucide-react";
 import { api, post } from "./api";
+import { copyText } from "./copy";
 import { sessionPages, watchSessionChanges, type SessionPage, type SessionPageState } from "./sessionPages";
 import { Popover } from "./ux";
 import { liveChip, type LiveState } from "./remotea-model";
@@ -100,7 +101,7 @@ export function SessionCard({ item, onChanged }: { item: AgentSession; onChanged
         : <span key={r.identifier} className="chip">{r.identifier}</span>)}
     </div>
     <div className="work-card-actions">
-      {item.resume.cmd && <button className="btn btn-ghost btn-sm" onClick={() => void navigator.clipboard.writeText(item.resume.cmd!).then(() => setCopied(true))}>
+      {item.resume.cmd && <button className="btn btn-ghost btn-sm" onClick={() => void copyText(item.resume.cmd!).then(ok => { if (ok) setCopied(true); })}>
         <Copy size={14}/>{copied ? "Copied" : "Copy resume command"}</button>}
       {item.resume.url && <a className="btn btn-ghost btn-sm" href={item.resume.url} target="_blank" rel="noreferrer"><ExternalLink size={14}/>Open</a>}
       {item.pr_urls.map((url, i) => <a key={url} className="btn btn-ghost btn-sm" href={url} target="_blank" rel="noreferrer"><ExternalLink size={14}/>PR{item.pr_urls.length > 1 ? " " + (i + 1) : ""}</a>)}

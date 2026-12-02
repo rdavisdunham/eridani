@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dateutil import rrule, tz
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import func, select, text
+from sqlalchemy import case, func, select, text
 
 from .config import get_settings
 from .models import (
@@ -387,9 +387,8 @@ def encode(value):
     return jsonable_encoder(value, custom_encoder={datetime: lambda v: (v.astimezone(UTC) if v.tzinfo else v).isoformat()})
 
 
-def serial(record, *, source=None):
-    """`source`: the task's provenance when the caller already read it (quick_lists.read reads a list's at once)."""
-    result = encode(
+def _base_serial(record):
+    return encode(
         {
             c.name: getattr(record, c.name)
             for c in record.__table__.columns
@@ -397,14 +396,19 @@ def serial(record, *, source=None):
         }
     )
 
+
+def serial(record, *, source=None):
+    """`source`: the task's provenance when the caller already read it (quick_lists.read reads a list's at once)."""
+    result = _base_serial(record)
+
     if isinstance(record, Task):
         from sqlalchemy.orm import object_session
+
         from .sources import task_source
         db = object_session(record)
         if db:
             result["source"] = source or task_source(db, record)
             if record.is_quick_list:
-                from sqlalchemy import func
                 checklist = select(Task).where(
                     Task.owner_id == record.owner_id, Task.parent_task_id == record.id,
                     Task.archived.is_(False) | ((Task.archive_reason == "automatic") & Task.status.in_(("completed", "cancelled"))),
@@ -418,6 +422,94 @@ def serial(record, *, source=None):
 
         result["state"] = state(record)
     return result
+
+
+def serial_many(db, records, owner):
+    """Serialize a list of records while batch-loading task sources, quick-list counts, and parents."""
+    records = list(records)
+    if not records:
+        return []
+    tasks = [r for r in records if isinstance(r, Task)]
+    sources_by_id = {}
+    quick_counts = {}
+    parents_by_id = {t.id: t for t in tasks}
+    if db and tasks:
+        from .linear_sync import LinearIssue
+        from .models import LinearConnection
+        from .sources import task_source
+
+        task_ids = [t.id for t in tasks]
+        links = {
+            x.task_id: x
+            for x in db.scalars(
+                select(LinearIssue).where(LinearIssue.owner_id == owner, LinearIssue.task_id.in_(task_ids))
+            )
+        }
+        connection = db.get(LinearConnection, owner) if links else None
+        sources_by_id = {
+            t.id: task_source(db, t, link=links.get(t.id), connection=connection) for t in tasks
+        }
+
+        quick_ids = [t.id for t in tasks if t.is_quick_list]
+        if quick_ids:
+            count_rows = db.execute(
+                select(
+                    Task.parent_task_id,
+                    func.count(case((Task.status != "cancelled", 1))),
+                    func.count(case((Task.status == "completed", 1))),
+                )
+                .where(
+                    Task.owner_id == owner,
+                    Task.parent_task_id.in_(quick_ids),
+                    Task.archived.is_(False)
+                    | ((Task.archive_reason == "automatic") & Task.status.in_(("completed", "cancelled"))),
+                )
+                .group_by(Task.parent_task_id)
+            ).all()
+            quick_counts = {parent_id: (total, done) for parent_id, total, done in count_rows}
+
+        missing_parents = {t.parent_task_id for t in tasks if t.parent_task_id} - parents_by_id.keys()
+        if missing_parents:
+            for parent in db.scalars(select(Task).where(Task.id.in_(missing_parents))):
+                parents_by_id[parent.id] = parent
+
+    results = []
+    for record in records:
+        result = _base_serial(record)
+        if isinstance(record, Task) and db:
+            result["source"] = sources_by_id[record.id]
+            if record.is_quick_list:
+                total, done = quick_counts.get(record.id, (0, 0))
+                result["quick_total"] = total
+                result["quick_done"] = done
+            parent = parents_by_id.get(record.parent_task_id) if record.parent_task_id else None
+            result["quick_list_parent_id"] = parent.id if parent and parent.is_quick_list else None
+        if isinstance(record, Notification):
+            from .notices import state
+
+            result["state"] = state(record)
+        results.append(result)
+    return results
+
+
+def serial_notifications(db, rows):
+    """Serialize notifications with a single preloaded Occurrence query for schedule_id."""
+    rows = list(rows)
+    occ_ids = {n.occurrence_id for n in rows if n.occurrence_id}
+    occurrences = (
+        {o.id: o for o in db.scalars(select(Occurrence).where(Occurrence.id.in_(occ_ids)))}
+        if occ_ids
+        else {}
+    )
+    return [
+        {
+            **serial(n),
+            "schedule_id": occurrences[n.occurrence_id].schedule_id
+            if n.occurrence_id and n.occurrence_id in occurrences
+            else None,
+        }
+        for n in rows
+    ]
 
 
 def owned(db, model, record_id, owner, lock=False):

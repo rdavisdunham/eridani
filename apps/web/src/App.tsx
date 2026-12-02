@@ -134,7 +134,6 @@ import type {
   Bootstrap,
   UIAction,
   UIContext,
-  VoiceProvider,
   ChatMessage,
   Memory,
   MemoryReview,
@@ -493,14 +492,9 @@ export default function App() {
   const attentionWork = work.items.filter(item => workAttention(item) && !item.seen).length;
   const [voiceState, setVoiceState] = useState<VoiceState | null>(null);
   useEffect(()=>{const colors=boot?.preferences.source_colors??{};for(const [key,value] of Object.entries({eridani:"#9edac8",linear:"#e4a261",google:"#e995bd",...colors}))document.documentElement.style.setProperty("--source-"+key,value);},[boot?.preferences.source_colors]);
-  // Realtime is paused. Old device preferences must not start a disabled session.
-  const [voiceProvider, setVoiceProvider] = useState<VoiceProvider>("live");
   const [voiceName, setVoiceName] = useState(
     () => localStorage.getItem("eri-voice-live") || "marin",
   );
-  useEffect(() => {
-    localStorage.setItem("eri-voice-provider", "live");
-  }, []);
   const [taskStatus, setTaskStatus] = useState<
     | "all"
     | "active"
@@ -1120,13 +1114,13 @@ export default function App() {
   }
   useEffect(() => {
     if (!boot?.voice_options) return;
-    const options = boot.voice_options[voiceProvider];
+    const options = boot.voice_options.live;
     if (!options) return;
     if (!options.voices.includes(voiceName)) {
       setVoiceName(options.default_voice);
-      localStorage.setItem("eri-voice-" + voiceProvider, options.default_voice);
+      localStorage.setItem("eri-voice-live", options.default_voice);
     }
-  }, [boot?.voice_options, voiceProvider, voiceName]);
+  }, [boot?.voice_options, voiceName]);
 
   function createTask(date?: string) {
     setSelected({
@@ -1781,17 +1775,6 @@ export default function App() {
     flushSync(() => setVoiceState(null));
     setError("");
   }
-  function chooseProvider(provider: VoiceProvider) {
-    if (!boot?.voice_options[provider]) return;
-    setVoiceProvider(provider);
-    localStorage.setItem("eri-voice-provider", provider);
-    const saved = localStorage.getItem("eri-voice-" + provider);
-    setVoiceName(
-      saved && boot?.voice_options[provider]?.voices.includes(saved)
-        ? saved
-        : "marin",
-    );
-  }
   async function sendChat(
     e?: React.FormEvent,
     requestedMessage?: string,
@@ -2018,7 +2001,6 @@ export default function App() {
       );
       voice.current = controller;
       await controller.start(identity, selected?.id, {
-        provider: voiceProvider,
         voice: voiceName,
       },capture,attempt,uiReady);
     } catch (e) {
@@ -3216,28 +3198,6 @@ export default function App() {
                         End the active voice session before changing its voice.
                       </p>
                     )}
-                    {Object.keys(boot.voice_options).length > 1 && (
-                      <SettingRow label="Voice mode" hint={voiceProvider === "live"
-                        ? "GPT-Live: natural, simultaneous listening and speaking. $0.05 per connected minute, plus task work."
-                        : "Realtime: the existing turn-based voice experience."}>
-                        <select
-                          aria-label="Voice provider"
-                          value={voiceProvider}
-                          disabled={!!voiceState && !voiceState.closed}
-                          onChange={(e) =>
-                            chooseProvider(e.target.value as VoiceProvider)
-                          }
-                        >
-                          {Object.entries(boot.voice_options).map(
-                            ([provider, option]) => (
-                              <option key={provider} value={provider}>
-                                {option.label}
-                              </option>
-                            ),
-                          )}
-                        </select>
-                      </SettingRow>
-                    )}
                     <SettingRow label="Voice" hint={"Task agent: " + (boot.agent_model || "gpt-5.6-luna") + ". GPT-Live delegates task work to this agent using your saved records and tools."}>
                       <select
                         aria-label="Voice"
@@ -3245,14 +3205,11 @@ export default function App() {
                         disabled={!!voiceState && !voiceState.closed}
                         onChange={(e) => {
                           setVoiceName(e.target.value);
-                          localStorage.setItem(
-                            "eri-voice-" + voiceProvider,
-                            e.target.value,
-                          );
+                          localStorage.setItem("eri-voice-live", e.target.value);
                         }}
                       >
                         {(
-                          boot.voice_options?.[voiceProvider]?.voices ?? [
+                          boot.voice_options?.live?.voices ?? [
                             "marin",
                           ]
                         ).map((name) => (
@@ -3450,20 +3407,6 @@ export default function App() {
                   <VolumeX size={17} />
                 </button>
                 {companion && voiceState.needs_audio && <button type="button" onClick={()=>void voice.current?.resumeAudio()}>Enable audio</button>}
-                {voiceProvider === "realtime" && (
-                  <button
-                    className="text-button"
-                    title="Ask Dani to answer your latest speech after you finish talking."
-                    disabled={!voiceState.can_submit}
-                    onClick={() => {
-                      void voice.current
-                        ?.submit()
-                        .catch((e) => setError(e.message));
-                    }}
-                  >
-                    Respond now
-                  </button>
-                )}
               </div>
             )}
             {voiceState?.error && (

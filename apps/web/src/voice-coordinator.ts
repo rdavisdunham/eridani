@@ -111,7 +111,7 @@ export class VoiceCoordinator {
       ended:()=> { if(valid()) this.retry(false); },
     };
     this.detector=this.deps.detector?.(request=>this.activate(request,generation),options)
-      ?? new WakeWord(request=>this.activate(request,generation),()=>{},options);
+      ?? new WakeWord(request=>this.activate(request,generation),options);
     this.detector.start();
     if(this.detector && valid()) this.schedule(()=> { if(valid() && (!this.recognitionStarted || !this.flowing))this.fail("Wake capture and recognition did not start together. Please retry."); },5000);
 

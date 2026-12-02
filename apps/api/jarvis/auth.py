@@ -48,7 +48,10 @@ def _authenticate(request: Request, personal=False):
 
 
 def authenticate(request: Request):
-    return _authenticate(request)
+    identity = _authenticate(request)
+    if hasattr(request, "state"):
+        request.state.authenticated_identity = identity
+    return identity
 
 
 def authenticate_personal(request: Request):

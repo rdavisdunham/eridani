@@ -1,6 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { StartupCue } from "./voice-startup-cue";
-function setup(){const c={send:vi.fn(),chime:vi.fn(),interrupt:vi.fn(),gate:vi.fn()};return{controls:c,cue:new StartupCue(true,1,c)};}
+function setup(){const c={send:vi.fn(),chime:vi.fn(),gate:vi.fn()};return{controls:c,cue:new StartupCue(true,1,c)};}
 test.each(["Dani", "Danny", "Danni", "Donny", "Donnie"])("split %s wake requests one startup cue", name => {
  const {controls,cue}=setup();cue.sessionReady();cue.input("Hey "+name.slice(0,2));
  cue.activity(false,1,false,true,0);cue.tick(1000);expect(controls.send).not.toHaveBeenCalled();
@@ -24,9 +24,9 @@ test("silent Live fallback chimes once, cancels intent and gates delayed output 
  cue.tick(2750);cue.tick(3000);expect(controls.chime).toHaveBeenCalledOnce();expect(controls.send).toHaveBeenLastCalledWith("cancel",1);
  expect(controls.gate).toHaveBeenCalledWith(true);cue.output(true,3000);cue.tick(3200);expect(controls.gate).toHaveBeenLastCalledWith(true);cue.tick(3800);expect(controls.gate).toHaveBeenLastCalledWith(false);
 });
-test("speech during pending greeting interrupts it without leaving a normal playout gate",()=>{
+test("speech during pending greeting cancels it without leaving a normal playout gate",()=>{
  const {controls,cue}=setup();cue.sessionReady();cue.input("Dani");cue.activity(false,1,false,true,0);cue.tick(750);
- cue.activity(true,2,false,true,900);expect(controls.interrupt).toHaveBeenCalledOnce();cue.activity(false,2,false,true,1200);cue.tick(2000);expect(controls.gate).toHaveBeenLastCalledWith(false);expect(controls.chime).not.toHaveBeenCalled();
+ cue.activity(true,2,false,true,900);expect(controls.send).toHaveBeenLastCalledWith("cancel",2);expect(controls.gate).toHaveBeenCalledWith(true);cue.activity(false,2,false,true,1200);cue.tick(2000);expect(controls.gate).toHaveBeenLastCalledWith(false);expect(controls.chime).not.toHaveBeenCalled();
 });
 
 test("split raw wake fragments wait for positive recognition rather than cancelling the cue",()=>{

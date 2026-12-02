@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AudioLines, Check, Copy, FileUp, RefreshCw, Trash2 } from "lucide-react";
 import { api, ApiError, post } from "../api";
+import { copyText } from "../copy";
 import { SettingRow, SettingsGroup } from "../SettingsLayout";
 import { MeetingMemorySettings, type MeetingPreferences, type PreferenceLimits, type ProcessingStatus } from "./MeetingMemorySettings";
 
@@ -120,8 +121,8 @@ function FileImport({ limits, onImported }: { limits: SourcesOverview["limits"];
 function Submission({ submission }: { submission: SourcesOverview["submission"] }) {
   const [copied, setCopied] = useState(""), [error, setError] = useState("");
   async function copy(value: string, label: string) {
-    try { await navigator.clipboard.writeText(value); setCopied(label); }
-    catch { setError("Copy is unavailable here. Select the value to copy it manually."); }
+    if (await copyText(value)) setCopied(label);
+    else setError("Copy is unavailable here. Select the value to copy it manually.");
   }
   const fields: [string, string][] = [["Endpoint", `${submission.method} ${submission.url}`], ["Bridge script", submission.bridge]];
   return <div className="settings-block source-submission">

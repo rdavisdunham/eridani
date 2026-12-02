@@ -55,6 +55,8 @@
   background: var(--surface);
   width: max-content;
   max-width: 100%;
+  margin-bottom: 20px;
+  overflow: auto;
 }
 .settings-tabs button {
   display: flex;
@@ -72,10 +74,6 @@
   color: var(--ink-2);
   background: var(--sunken);
   box-shadow: none;
-}
-.settings-tabs {
-  margin-bottom: 20px;
-  overflow: auto;
 }
 .settings-sections section[hidden] {
   display: none;

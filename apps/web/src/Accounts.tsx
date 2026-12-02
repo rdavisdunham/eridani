@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, post } from "./api";
+import { copyText } from "./copy";
 import { startGoogle } from "./GoogleSettings";
 import { SettingRow, SettingsGroup } from "./SettingsLayout";
 // Imported here (after App.tsx pulls in shell.css) so settings rules win over the shell defaults.
@@ -314,10 +315,9 @@ export function SharingSettings() {
               type="button"
               className="btn btn-ghost"
               onClick={() =>
-                void navigator.clipboard
-                  .writeText(location.origin + "/?view=settings&sharing=1")
-                  .then(() => setMessage("Sign-in link copied."))
-                  .catch(() => setMessage("Share this address: " + location.origin))
+                void copyText(location.origin + "/?view=settings&sharing=1").then((ok) =>
+                  setMessage(ok ? "Sign-in link copied." : "Share this address: " + location.origin),
+                )
               }
             >
               Copy sign-in link
@@ -325,8 +325,8 @@ export function SharingSettings() {
           </div>
         </form>
         {invitationMessage && <div className="invitation-copy"><label className="field"><span className="field-label-text">Invitation message</span><textarea readOnly value={invitationMessage}/></label>
-          <button className="btn btn-soft btn-sm" style={{alignSelf:"flex-start"}} onClick={() => void navigator.clipboard.writeText(invitationMessage)
-            .then(() => setMessage("Invitation message copied.")).catch(() => setMessage("Select and copy the invitation message above."))}>Copy invitation</button></div>}
+          <button className="btn btn-soft btn-sm" style={{alignSelf:"flex-start"}} onClick={() => void copyText(invitationMessage)
+            .then((ok) => setMessage(ok ? "Invitation message copied." : "Select and copy the invitation message above."))}>Copy invitation</button></div>}
         <p className="role-guide"><strong>Viewer:</strong> can read. <strong>Editor:</strong> can add and change records. <strong>Owner:</strong> also manages invitations and access.</p>
         {!!members.length && <h4>Members</h4>}
         <div className="settings-list">

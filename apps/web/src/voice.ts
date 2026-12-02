@@ -1,6 +1,5 @@
 import { api, post, ApiError } from "./api";
 import type { ChatMessage, UIAction, VoiceProvider } from "./types";
-import { VoiceTranscript } from "./voice-transcript";
 import { LiveTranscript } from "./live-transcript";
 import { VoiceIdle } from "./voice-idle";
 import { VoiceEnding, type EndCandidate } from "./voice-ending";
@@ -15,7 +14,6 @@ export interface VoiceState {
   closed: boolean;
   receipts: string[];
   text_id?: string;
-  can_submit?: boolean;
   provider?: VoiceProvider;
   ui_actions?: UIAction[];
   idle_seconds?: number | null;
@@ -71,9 +69,7 @@ export class Voice {
 
   private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pollFailures = 0;
-  private transcript: VoiceTranscript;
   private liveTranscript: LiveTranscript;
-  private provider: VoiceProvider = "live";
   private audioContext: AudioContext | null = null;
   private meterFrame: number | null = null;
   private stopPromise: Promise<void> | null = null;
@@ -106,28 +102,20 @@ export class Voice {
       }
     };
     this.liveTranscript = new LiveTranscript("live:" + crypto.randomUUID() + ":", transcriptMessage);
-    this.transcript = new VoiceTranscript(
-      "voice-input:" + crypto.randomUUID() + ":",
-      transcriptMessage,
-    );
   }
   async start(
     conversation_id: string | Promise<string>,
     focus?: string,
-    options: { provider: VoiceProvider; voice: string } = {
-      provider: "live",
-      voice: "marin",
-    },
+    options: { voice: string } = { voice: "marin" },
     capture?: VoiceCapture,
     attempt?: VoiceAttempt,
     uiReady: Promise<void> = Promise.resolve(),
   ) {
-    this.provider = options.provider;
     this.capture = capture ?? null;
     this.startupAttempt=attempt ?? null;
     if(attempt?.wake)this.cue=new StartupCue(attempt.wakeOnly,attempt.epoch,{
       send:(state,epoch)=>this.notifyStartup(state,epoch),
-      chime:()=>this.chime(), interrupt:()=>{},
+      chime:()=>this.chime(),
       gate:muted=>{
         this.startupMuted=muted;if(this.audio && !this.stopped)this.audio.muted=muted;
         if(!muted && !this.stopped){this.capture?.command("cue_disarm");this.capture?.ready();}
@@ -261,17 +249,13 @@ export class Voice {
             ].includes(event.type)
           )
             this.idle.touch(now);
-          if (this.provider === "live") this.liveTranscript.receive(event);
-          else this.transcript.receive(event);
+          this.liveTranscript.receive(event);
         } catch {
           /* Ignore malformed provider events. */
         }
       });
       await this.pc.setLocalDescription(await this.pc.createOffer());
-      if (
-        this.provider === "live" &&
-        this.pc.iceGatheringState !== "complete"
-      ) {
+      if (this.pc.iceGatheringState !== "complete") {
         await new Promise<void>((resolve, reject) => {
           const peer = this.pc!;
           const changed = () => {
@@ -303,7 +287,8 @@ export class Voice {
       }>("/voice/sessions", {
         conversation_id:identity,
         attempt_id:attempt?.id,
-        ...options,
+        provider: "live",
+        voice: options.voice,
         focus: focus ?? null,
         sdp: this.pc.localDescription!.sdp,
       });
@@ -341,7 +326,7 @@ export class Voice {
         channel.addEventListener("error", closed);
       });
       this.timing.mark("data_channel");
-      if (this.provider === "live" && !liveStarted) {
+      if (!liveStarted) {
         await new Promise<void>((resolve, reject) => {
           const finish = () => {
             clearTimeout(timeout);
@@ -569,9 +554,6 @@ export class Voice {
     if (this.session)
       await post("/voice/sessions/" + this.session + "/interrupt");
   }
-  async submit() {
-    if (this.session) await post("/voice/sessions/" + this.session + "/submit");
-  }
   async stop() {
     if (this.stopPromise) return this.stopPromise;
     this.stopPromise = this.cleanup();
@@ -609,7 +591,7 @@ export class Voice {
     const session = this.session;
     this.session = null;
     // Keep the Live media connection alive until the server collects session.closed usage.
-    if (session && this.provider === "live") {
+    if (session) {
       try {
         await api("/voice/sessions/" + session + "/stop", {
           method: "POST",
@@ -626,12 +608,5 @@ export class Voice {
       this.pc.close();
     }
     this.pc = null;
-    if (session && this.provider !== "live") {
-      try {
-        await post("/voice/sessions/" + session + "/stop");
-      } catch {
-        /* Server lease closes orphan sessions. */
-      }
-    }
   }
 }

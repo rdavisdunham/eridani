@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link2, Undo2 } from "lucide-react";
+import { copyText } from "./copy";
 import { useEditorBridge } from "./editor-control";
 import { TASK_CARD_SECTIONS } from "./task-card-sections";
 export const recordKinds = ["record","task", "note", "project", "goal", "area", "space", "actor"] as const;
@@ -35,6 +36,6 @@ export function RecordNavigator({children, workspace, view, onOpen}: {children:R
 export function RecordTools({kind,id}:LinkedRecord) {
   const context = useContext(Context), [message,setMessage] = useState("");
   return <div className="record-tools" role="group" aria-label={TASK_CARD_SECTIONS.recordLink}>{context.back && <button type="button" className="btn btn-ghost btn-sm" onClick={() => void context.back!().catch(e => setMessage(e.message))}><Undo2 size={15} aria-hidden/>Previous record</button>}
-    <button type="button" className="btn btn-ghost btn-sm" onClick={() => void navigator.clipboard.writeText(recordLink(location.origin,{kind,id},context.workspace)).then(() => setMessage("Link copied. Opening it still requires access.")).catch(() => setMessage(recordLink(location.origin,{kind,id},context.workspace)))}><Link2 size={15} aria-hidden/>Copy record link</button>
+    <button type="button" className="btn btn-ghost btn-sm" onClick={() => { const url = recordLink(location.origin,{kind,id},context.workspace); void copyText(url).then(ok => setMessage(ok ? "Link copied. Opening it still requires access." : url)); }}><Link2 size={15} aria-hidden/>Copy record link</button>
     {message && <small role="status">{message}</small>}</div>;
 }

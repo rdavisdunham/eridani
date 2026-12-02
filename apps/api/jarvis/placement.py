@@ -178,7 +178,7 @@ def shortlist(owner, text, found, embed=None) -> tuple[list[dict], dict]:
 
 
 def request(text, shortlisted) -> dict:
-    from .memory_learning import EXTRACTION_MODEL
+    from .llm_gateway import EXTRACTION_MODEL
 
     keys = [f"c{i + 1}" for i in range(len(shortlisted))]
     data = {"task": text, "candidates": [
@@ -199,7 +199,7 @@ def request(text, shortlisted) -> dict:
 @feature("placement_by_meaning")
 def ask(owner, body):
     from .agent_judge import cost
-    from .memory_learning import EXTRACTION_MODEL, extraction_request
+    from .llm_gateway import EXTRACTION_MODEL, extraction_request
 
     started = time.monotonic()
     try:

@@ -6,8 +6,9 @@ import { useAgentRefresh } from "./remotea-refresh";
 import { createLoader } from "./events";
 import {
   needsTargetData, PANEL_STORAGE_KEY, restorePanel, runsByTask, storedPanel,
-  type NeedsTarget, type PanelState, type PendingControl, type RemoteaStatus, type Run,
+  type NeedsTarget, type PanelState, type PendingControl, type RemoteaStatus, type Run, type UnmergedWork,
 } from "./remotea-model";
+import type { ModelOption } from "./RunModels";
 
 /** Per proposal card: the last refusal and the target picker's data (null: the picker was cancelled). */
 export type PendingCardState = { busy: boolean; error: string; need: NeedsTarget | null | undefined };
@@ -20,6 +21,9 @@ export type RemoteaData = {
   runsByTask: ReadonlyMap<string, Run>;
   pending: PendingControl[];
   decisions?: RunDecision[];
+  unmerged?: UnmergedWork[];
+  modelCatalog?: ModelOption[] | null;
+  legacyHosts?: string[];
   cards: Record<string, PendingCardState>;
   error: string;
   panel: PanelState;
@@ -30,6 +34,8 @@ export type RemoteaData = {
 };
 export type RemoteaActions = {
   refresh: () => void;
+  refreshUnmerged: () => void;
+  refreshModelCatalog: () => void;
   /** App reports boot.preferences.remotea_enabled; nothing is fetched while off. */
   setEnabled: (enabled: boolean) => void;
   openRun: (id: string) => void;
@@ -44,10 +50,10 @@ export type RemoteaActions = {
   cancelPicker: (id: string) => void;
 };
 
-const OFF: RemoteaData = { enabled: false, status: null, activeRuns: [], runsByTask: new Map(), pending: [], decisions: [], cards: {}, error: "",
+const OFF: RemoteaData = { enabled: false, status: null, activeRuns: [], runsByTask: new Map(), pending: [], decisions: [], unmerged: [], modelCatalog: null, legacyHosts: [], cards: {}, error: "",
   panel: { run: null, collapsed: false }, start: null };
 const noop = () => {};
-const NO_ACTIONS: RemoteaActions = { refresh: noop, setEnabled: noop, openRun: noop, closePanel: noop, setCollapsed: noop, openStart: noop, closeStart: noop,
+const NO_ACTIONS: RemoteaActions = { refresh: noop, refreshUnmerged: noop, refreshModelCatalog: noop, setEnabled: noop, openRun: noop, closePanel: noop, setCollapsed: noop, openStart: noop, closeStart: noop,
   openSwarm: noop, closeSwarm: noop, decide: async () => null, cancelPicker: noop };
 
 export const RemoteaDataContext = createContext<RemoteaData>(OFF);
@@ -76,6 +82,9 @@ export function RemoteaProvider({ children }: { children: ReactNode }) {
   const [activeRuns, setActiveRuns] = useState<Run[]>([]);
   const [pending, setPending] = useState<PendingControl[]>([]);
   const [decisions, setDecisions] = useState<RunDecision[]>([]);
+  const [unmerged, setUnmerged] = useState<UnmergedWork[]>([]);
+  const [modelCatalog, setModelCatalog] = useState<ModelOption[] | null>(null);
+  const [legacyHosts, setLegacyHosts] = useState<string[]>([]);
   const [cards, setCards] = useState<Record<string, PendingCardState>>({});
   const [error, setError] = useState("");
   const [panel, setPanel] = useState<PanelState>(() => restorePanel(location.search, readStored()));
@@ -107,16 +116,53 @@ export function RemoteaProvider({ children }: { children: ReactNode }) {
     setError(failed ? message(failed.reason) : "");
   }), [enabled]);
   useEffect(() => () => refreshLoader.cancel(), [refreshLoader]);
+  const unmergedLoader = useMemo(() => createLoader(async ({ current }) => {
+    if (!enabled) return;
+    try {
+      const result = await api<{ items: UnmergedWork[] }>("/remotea/unmerged");
+      if (current()) setUnmerged(result.items);
+    } catch {
+      if (current()) setUnmerged([]);
+    }
+  }), [enabled]);
+  useEffect(() => () => unmergedLoader.cancel(), [unmergedLoader]);
+  const modelCatalogLoader = useMemo(() => createLoader(async ({ current }) => {
+    if (!enabled) return;
+    try {
+      const result = await api<{ models: ModelOption[]; legacy_hosts?: string[] }>("/remotea/model-catalog");
+      if (current() && Array.isArray(result.models)) {
+        setModelCatalog(result.models);
+        setLegacyHosts(result.legacy_hosts ?? []);
+      }
+    } catch {
+      /* Keep previous or legacy null catalog on transient failure. */
+    }
+  }), [enabled]);
+  useEffect(() => () => modelCatalogLoader.cancel(), [modelCatalogLoader]);
   const refresh = useCallback(() => {
     if (enabled) void refreshLoader.request({ immediate: true });
   }, [enabled, refreshLoader]);
-  useEffect(() => { if (!enabled) { setStatus(null); setActiveRuns([]); setPending([]); setDecisions([]); } refresh(); }, [enabled, refresh]);
+  const refreshUnmerged = useCallback(() => {
+    if (enabled) void unmergedLoader.request({ immediate: true });
+  }, [enabled, unmergedLoader]);
+  const refreshModelCatalog = useCallback(() => {
+    if (enabled) void modelCatalogLoader.request({ immediate: true });
+  }, [enabled, modelCatalogLoader]);
+  useEffect(() => {
+    if (!enabled) {
+      setStatus(null); setActiveRuns([]); setPending([]); setDecisions([]);
+      setUnmerged([]); setModelCatalog(null); setLegacyHosts([]);
+    }
+    refresh();
+  }, [enabled, refresh]);
   useAgentRefresh(refresh);
   useEffect(() => { window.addEventListener("online", refresh); return () => window.removeEventListener("online", refresh); }, [refresh]);
 
   const byTask = useMemo(() => runsByTask(activeRuns), [activeRuns]);
   const actions = useMemo<RemoteaActions>(() => ({
     refresh,
+    refreshUnmerged,
+    refreshModelCatalog,
     setEnabled,
     openRun: id => { setPanel({ run: id, collapsed: false }); writeStored(null); },
     closePanel: () => setPanel(p => ({ ...p, run: null })),
@@ -141,8 +187,8 @@ export function RemoteaProvider({ children }: { children: ReactNode }) {
         return null;
       } finally { refresh(); }
     },
-  }), [refresh, decisions]);
-  const data = useMemo<RemoteaData>(() => ({ enabled, status, activeRuns, runsByTask: byTask, pending, decisions, cards, error, panel, start, swarm }),
-    [enabled, status, activeRuns, byTask, pending, decisions, cards, error, panel, start, swarm]);
+  }), [refresh, refreshUnmerged, refreshModelCatalog, decisions]);
+  const data = useMemo<RemoteaData>(() => ({ enabled, status, activeRuns, runsByTask: byTask, pending, decisions, unmerged, modelCatalog, legacyHosts, cards, error, panel, start, swarm }),
+    [enabled, status, activeRuns, byTask, pending, decisions, unmerged, modelCatalog, legacyHosts, cards, error, panel, start, swarm]);
   return <RemoteaActionsContext.Provider value={actions}><RemoteaDataContext.Provider value={data}>{children}</RemoteaDataContext.Provider></RemoteaActionsContext.Provider>;
 }

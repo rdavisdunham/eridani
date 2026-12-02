@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { api } from "./api";
+import { useEffect } from "react";
+import { useRemotea, useRemoteaActions } from "./remotea-context";
 import { SettingRow } from "./SettingsLayout";
 import type { ModelOption } from "./RunModels";
 
@@ -19,12 +19,13 @@ export function plannerChoices(catalog: ModelOption[], current: string): { value
 
 /** What planning runs on when a start names no model (agent_control.planning_default). */
 export function PlannerModelSetting({ value, readOnly, busy, onChange }: { value: string; readOnly: boolean; busy: boolean; onChange: (value: string) => void }) {
-  const [catalog, setCatalog] = useState<ModelOption[]>([]);
-  useEffect(() => { api<{ models: ModelOption[] }>("/remotea/model-catalog").then(r => setCatalog(r.models ?? [])).catch(() => {}); }, []);
+  const { enabled, modelCatalog } = useRemotea();
+  const { refreshModelCatalog } = useRemoteaActions();
+  useEffect(() => { if (enabled && modelCatalog == null) refreshModelCatalog(); }, [enabled, modelCatalog, refreshModelCatalog]);
   return <SettingRow as="label" label="Planning model"
     hint="What plans, brainstorms and looks for ideas when you do not pick a model for a run. The work itself runs on the computer's default. If the planning model runs out of usage, the run moves to the computer's default and tells you.">
     <select aria-label="Planning model" value={value} disabled={busy || readOnly} onChange={e => onChange(e.target.value)}>
-      {plannerChoices(catalog, value).map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+      {plannerChoices(modelCatalog ?? [], value).map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
     </select>
   </SettingRow>;
 }

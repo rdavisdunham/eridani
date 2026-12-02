@@ -378,11 +378,11 @@
 .voice-glow {
   --voice-level: 0;
   pointer-events: none;
-  position: absolute;
-  z-index: -1;
+  position: fixed;
+  z-index: 35;
   bottom: -50px;
-  left: -20%;
-  width: 140%;
+  left: -10%;
+  width: 120%;
   height: calc(110px + var(--voice-level) * 160px);
   opacity: 0;
   transition:
@@ -467,7 +467,7 @@
     animation: none;
   }
   .voice-glow {
-    transition: opacity 0.2s;
+    transition: none;
   }
 }
 
@@ -487,13 +487,6 @@
   color: var(--ink-2);
 }
 
-.voice-glow {
-  position: fixed;
-  z-index: 35;
-  bottom: -50px;
-  left: -10%;
-  width: 120%;
-}
 .voice-active > .voice-glow {
   opacity: calc(0.35 + var(--voice-level) * 0.4);
 }
@@ -511,12 +504,7 @@
   font-size: 12px;
 }
 .task-filters select {
-  max-width: 180px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .voice-glow {
-    transition: none;
-  }
+  max-width: 230px;
 }
 
 /* Unified work list and calendar */
@@ -592,12 +580,6 @@
   max-width: 100%;
   text-align: left;
 }
-.task-filters {
-  flex-wrap: wrap;
-}
-.task-filters select {
-  max-width: 230px;
-}
 .budget-holds {
   margin-top: 12px;
   color: var(--ink-2);
@@ -619,7 +601,6 @@
   font-size: 12px;
 }
 @media (max-width: 650px) {
-
   .workspace-actions {
     gap: 10px;
   }
@@ -630,21 +611,12 @@
     width: 100%;
     justify-content: flex-end;
   }
-
-  
-  
-  .task-filters select {
-    max-width: 150px;
-  }
   .dialog .form-grid {
     grid-template-columns: 1fr 1fr;
   }
   .dialog .form-grid label {
     min-width: 0;
   }
-}
-
-@media (max-width: 650px) {
   .task-filters {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -751,8 +723,6 @@
   margin-top: 1.2rem;
   display: grid;
   gap: 0.75rem;
-}
-.sync-comparison {
   padding: 1rem;
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
@@ -826,7 +796,6 @@
 .organization-editor .metric-editor summary { padding: 12px 0; color: var(--ink-2); cursor: pointer; }
 .inline-check { display: inline-flex; align-items: center; gap: 8px; flex-direction: row; }
 .inline-check input { width: 16px; height: 16px; }
-.task-filters { flex-wrap: wrap; }
 @media (max-width: 600px) {
   .organization-tabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
   .organization-tabs button { flex: 0 0 auto; padding: 12px 10px; font-size: 13px; }

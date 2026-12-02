@@ -298,7 +298,7 @@ def decide(found: list[str], rules: dict, answer: Answer | None, has_target: boo
 
 
 def request(text: dict, candidates: list[dict]) -> dict:
-    from .memory_learning import EXTRACTION_MODEL
+    from .llm_gateway import EXTRACTION_MODEL
 
     keys = [c["key"] for c in candidates]
     flags = {name: {"type": "boolean"} for name in ("agent_runnable", *RISKS)}
@@ -321,7 +321,7 @@ def request(text: dict, candidates: list[dict]) -> dict:
 @feature("task_readiness")
 def ask(owner, body):
     from .agent_judge import cost
-    from .memory_learning import EXTRACTION_MODEL, extraction_request
+    from .llm_gateway import EXTRACTION_MODEL, extraction_request
 
     started = time.monotonic()
     try:

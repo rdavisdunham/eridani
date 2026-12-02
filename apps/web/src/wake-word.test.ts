@@ -16,7 +16,7 @@ class RecognitionFake {
 beforeEach(()=>{vi.useFakeTimers();vi.stubGlobal("window",{SpeechRecognition:RecognitionFake});});
 afterEach(()=>{vi.useRealTimers();vi.unstubAllGlobals();});
 test("stable interim prefix connects before request finalization; suffix continues growing",async()=>{
- const wake=vi.fn(),listener=new WakeWord(wake,vi.fn());listener.start();
+ const wake=vi.fn(),listener=new WakeWord(wake);listener.start();
  const r=RecognitionFake.current;
  expect(r.interimResults).toBe(true);expect(r.maxAlternatives).toBe(3);
  r.result("Hey Dani"); await vi.advanceTimersByTimeAsync(100);
@@ -25,13 +25,13 @@ test("stable interim prefix connects before request finalization; suffix continu
  r.result("Hey Dani add milk",true);expect(wake).toHaveBeenCalledOnce();
 });
 test("interim revision invalidates candidate and alternatives can confirm a final wake",async()=>{
- const wake=vi.fn(),listener=new WakeWord(wake,vi.fn());listener.start();
+ const wake=vi.fn(),listener=new WakeWord(wake);listener.start();
  const r=RecognitionFake.current;r.result("Dani");await vi.advanceTimersByTimeAsync(100);r.result("Erin");
  await vi.advanceTimersByTimeAsync(300);expect(wake).not.toHaveBeenCalled();
  r.result("Erin add milk",true,["Dani add milk"]);expect(wake).toHaveBeenCalledExactlyOnceWith("add milk");
 });
 test("recognition readiness requires onstart and stale callbacks cannot reactivate a stopped listener",()=>{
- const wake=vi.fn(),started=vi.fn(),listener=new WakeWord(wake,vi.fn(),{started});listener.start();
+ const wake=vi.fn(),started=vi.fn(),listener=new WakeWord(wake,{started});listener.start();
  expect(started).not.toHaveBeenCalled();const r=RecognitionFake.current,late=r.onresult!;r.onstart?.();expect(started).toHaveBeenCalledOnce();
  listener.stop();late({resultIndex:0,results:[Object.assign([{transcript:"Dani"}],{isFinal:true})]});expect(wake).not.toHaveBeenCalled();
 });

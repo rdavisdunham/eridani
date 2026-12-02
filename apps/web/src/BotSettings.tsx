@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, KeyRound, Plus, X } from "lucide-react";
 import { api, post } from "./api";
+import { copyText } from "./copy";
 import { SettingsGroup } from "./SettingsLayout";
 
 export type BotKey = { id: string; name: string; prefix: string; scopes: string[];
@@ -55,8 +56,8 @@ export function BotSettings({ workspace, personal = false, readOnly = false, can
     return () => { active = false; };
   }, [revision]);
   async function copy(value: string, label: string) {
-    try { await navigator.clipboard.writeText(value); setCopied(label); }
-    catch { setError("Copy is unavailable here. Select the value to copy it manually."); }
+    if (await copyText(value)) setCopied(label);
+    else setError("Copy is unavailable here. Select the value to copy it manually.");
   }
   async function create(name: string, scopes: string[], days: number) {
     setBusy(true); setError(""); setSecret(""); setCopied("");

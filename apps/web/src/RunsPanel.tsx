@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
-import { api } from "./api";
 import { Dialog } from "./ux";
-import { actorChip, ago, attentionGroups, ciChip, isSettled, rowFreshness, stopLine, workflowStage, workflowAttention, type AttentionGroup, type Fact, type Run, type UnmergedWork } from "./remotea-model";
+import { actorChip, ago, attentionGroups, ciChip, isSettled, rowFreshness, stopLine, workflowStage, workflowAttention, type AttentionGroup, type Fact, type Run } from "./remotea-model";
 import { useRemotea, useRemoteaActions } from "./remotea-context";
 import { PendingControls } from "./PendingControls";
 import "./runs.css";
@@ -76,12 +75,11 @@ export function AttentionList({ groups, onOpen, cards = false, onDismiss }: { gr
  * plan, repair the host, inspect a failed check, approve, resolve unmerged work), then what is just working. Picking
  * one opens it in the side panel. */
 export function RunsPanel({ onClose, onOpenPage }: { onClose: () => void; onOpenPage: () => void }) {
-  const { activeRuns, pending, error, status } = useRemotea();
-  const { openRun } = useRemoteaActions();
+  const { activeRuns, pending, error, status, unmerged = [] } = useRemotea();
+  const { openRun, refreshUnmerged } = useRemoteaActions();
   const close = useRef<HTMLButtonElement>(null);
-  const [unmerged, setUnmerged] = useState<UnmergedWork[]>([]);
   useEffect(() => { close.current?.focus(); }, []);
-  useEffect(() => { api<{ items: UnmergedWork[] }>("/remotea/unmerged").then(r => setUnmerged(r.items)).catch(() => setUnmerged([])); }, []);
+  useEffect(() => { refreshUnmerged(); }, [refreshUnmerged]);
   const groups = attentionGroups(activeRuns, pending, status?.hosts ?? [], unmerged);
   return <Dialog onBackdrop={onClose} onEscape={onClose} backdropClassName="activity-backdrop" className="activity-panel runs-panel" aria-label="Agent runs">
     <header><div><h2>Runs</h2><p>Agents working on your tasks, grouped by what each one needs from you.</p></div>

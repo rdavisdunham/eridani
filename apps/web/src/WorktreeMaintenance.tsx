@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, RefreshCw, Trash2 } from "lucide-react";
 import { api, post } from "./api";
+import { copyText } from "./copy";
 import { useAgentRefresh } from "./remotea-refresh";
 import { useRemoteaActions } from "./remotea-context";
 import {
@@ -90,8 +91,8 @@ export function RemovalReview({ rows, onClose, initialProduced = false }: { rows
     setProduced(false); setCopied(false);
     setSelected(s => { const next = new Set(s); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   };
-  const copy = () => navigator.clipboard.writeText(text).then(() => setCopied(true))
-    .catch(() => setError("Copy is unavailable here. Select the commands to copy them."));
+  const copy = () => copyText(text).then(ok => ok ? setCopied(true)
+    : setError("Copy is unavailable here. Select the commands to copy them."));
   return <section className="remotea-removal" aria-label="Review worktree removal">
     <h3>Review removal</h3>
     <p className="footnote">Eridani does not remove worktrees: remotea has no removal command. Pick what to reclaim, then run

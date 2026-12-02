@@ -17,7 +17,7 @@ export class StartupCue {
   private sampled = false;
   constructor(private wakeOnly:boolean, epoch:number, private controls:{
     send:(state:"ready"|"cancel",epoch:number)=>void;
-    chime:()=>void; interrupt:()=>void; gate:(muted:boolean)=>void;
+    chime:()=>void; gate:(muted:boolean)=>void;
   }) { this.epoch=epoch; }
   sessionReady(){this.ready=true;}
   get handled(){return this.requestedAt!==null;}
@@ -53,7 +53,7 @@ export class StartupCue {
     if(this.cancelled)return;this.cancelled=true;
     if(this.requestedAt!==null){
       this.lastOutput=Math.max(this.lastOutput,now);
-      this.discarding=true;this.controls.gate(true);this.controls.send("cancel",this.epoch);this.controls.interrupt();
+      this.discarding=true;this.controls.gate(true);this.controls.send("cancel",this.epoch);
     }
   }
   dispose(){this.cancelled=true;this.discarding=false;this.controls.gate(false);}

@@ -7,9 +7,9 @@ import {
   restoreDraft, roleRun, ROLES_UNAVAILABLE, ROUNDS_MAX, ROUNDS_MIN, setupReason, splitWorker, startBlock, startBody, storedDraft,
   type HarnessId, type NeedsTarget, type Preflight, type PreflightProblem, type RoleChoice, type Run, type RunDraft,
 } from "./remotea-model";
-import { useRemotea } from "./remotea-context";
+import { useRemotea, useRemoteaActions } from "./remotea-context";
 import { TargetPicker } from "./Remotea";
-import { EffortSelect, RoleModelSelect, RunModelsContext, modelOptions, plannerDefaultLabel, unsupportedRole, pendingRolePreferences, queueRolePreferences, type ModelOption } from "./RunModels";
+import { EffortSelect, RoleModelSelect, RunModelsContext, modelOptions, plannerDefaultLabel, unsupportedRole, pendingRolePreferences, queueRolePreferences } from "./RunModels";
 import "./runs.css";
 
 const message = (e: unknown) => (e as Error).message || "Something went wrong.";
@@ -90,7 +90,8 @@ export function SetupLink({ reason, onSetup }: { reason: string; onSetup: () => 
 export function RunTaskDialog({ taskId, onClose, onStarted, onSetup }: {
   taskId: string; onClose: () => void; onStarted: (runId: string) => void; onSetup?: () => void;
 }) {
-  const { status } = useRemotea();
+  const { status, modelCatalog: catalog = null, legacyHosts = [] } = useRemotea();
+  const { refreshModelCatalog } = useRemoteaActions();
   const hosts = status?.hosts ?? [];
   const [pre, setPre] = useState<Preflight | null | undefined>(undefined);
   const [task, setTask] = useState<{ id: string; title: string } | null>(null);
@@ -102,12 +103,12 @@ export function RunTaskDialog({ taskId, onClose, onStarted, onSetup }: {
   // A start refused for its roles: HOST_NO_ROLES turns the role controls off, HARNESS_UNAVAILABLE names the role.
   const [noRoles, setNoRoles] = useState(""), [roleProblem, setRoleProblem] = useState<PreflightProblem | null>(null);
   const heading = useId();
-  const [catalog, setCatalog] = useState<ModelOption[] | null>(null);
-  const [legacyHosts, setLegacyHosts] = useState<string[]>([]);
   const editedRoles = useRef(false);
   useEffect(() => {
+    if (catalog === null) refreshModelCatalog();
+  }, [catalog, refreshModelCatalog]);
+  useEffect(() => {
     let live = true;
-    void api<{ models: ModelOption[]; legacy_hosts?: string[] }>("/remotea/model-catalog").then(result => { if (live && Array.isArray(result.models)) { setCatalog(result.models); setLegacyHosts(result.legacy_hosts ?? []); } }).catch(() => {});
     void api<{ planner: RoleChoice | null; reviewer: RoleChoice | null; worker: RoleChoice | null }>("/remotea/role-preferences").then(prefs => {
       if (!live || editedRoles.current || pendingRolePreferences()) return;
       const normalize = (role: RoleChoice): RoleChoice => ({ ...role, model: role.model ?? "" });

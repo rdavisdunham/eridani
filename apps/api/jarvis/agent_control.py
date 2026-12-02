@@ -995,13 +995,54 @@ def coordinator_active(db, task_id):
 # ---------------------------------------------------------------- control
 
 
+def _is_approved_phrase(text):
+    return text.strip().lower().rstrip(".! ") == "approved"
+
+
+def _intercept_semantic_approval(
+    db,
+    owner,
+    runs,
+    *,
+    actor,
+    action_id,
+    journal=True,
+    require_revision=False,
+    expected_revision=None,
+    work_created_at=None,
+):
+    from . import agent_decisions
+
+    waiting = [d for r in runs for d in agent_decisions.for_run(db, r) if d["status"] in ("open", "pending")]
+    if len(waiting) == 1 and "approve" in waiting[0]["actions"]:
+        decision = waiting[0]
+        if require_revision and expected_revision is None:
+            raise DomainError("REVISION_REQUIRED", "Review this decision and approve it with its current revision.", 409)
+        if work_created_at is not None:
+            row, _kind, _run = agent_decisions.load(db, owner, decision["id"])
+            asked_at = getattr(row, "frozen_at", getattr(row, "state_since", None))
+            if asked_at is not None and work_created_at < asked_at:
+                raise DomainError("DECISION_STALE", "The decision changed after this approval message was written.", 409)
+        return agent_decisions.respond(
+            db,
+            owner,
+            decision["id"],
+            agent_decisions.RespondInput(action_id=action_id, expected_revision=decision["revision"], action="approve"),
+            actor=actor,
+            journal=journal,
+        )["result"]
+    if waiting:
+        raise DomainError("DECISION_AMBIGUOUS", "Choose the decision to approve with its button.", 409)
+    return None
+
+
 def send_message(db, owner, run_id, body, *, actor):
     from . import agent_automation
 
     run = coordinator.load(db, owner, run_id)
     coordinator.ensure_eridani_control(run)
     direct = body.mode == "direct"
-    semantic_approval = not direct and body.text.strip().lower().rstrip(".! ") == "approved"
+    semantic_approval = not direct and _is_approved_phrase(body.text)
     if body.mode == "steer" or semantic_approval:
         coordinator.check_revision(run, body.expected_revision)
     if run.state in TERMINAL_RUN_STATES or run.state == "stopping":
@@ -1030,17 +1071,18 @@ def send_message(db, owner, run_id, body, *, actor):
     if actor.kind == "human" and semantic_approval:
         from uuid import uuid4
 
-        from . import agent_decisions
-        waiting = [d for d in agent_decisions.for_run(db, run) if d["status"] in ("open", "pending")]
-        if len(waiting) == 1 and "approve" in waiting[0]["actions"]:
-            if body.expected_revision is None:
-                raise DomainError("REVISION_REQUIRED", "Review this decision and approve it with its current revision.", 409)
-            decision = waiting[0]
-            return agent_decisions.respond(db, owner, decision["id"], agent_decisions.RespondInput(
-                action_id=body.action_id or uuid4(), expected_revision=decision["revision"], action="approve"),
-                actor=actor, journal=False)["result"]
-        if waiting:
-            raise DomainError("DECISION_AMBIGUOUS", "Choose the decision to approve with its button.", 409)
+        approved = _intercept_semantic_approval(
+            db,
+            owner,
+            [run],
+            actor=actor,
+            action_id=body.action_id or uuid4(),
+            journal=False,
+            require_revision=True,
+            expected_revision=body.expected_revision,
+        )
+        if approved is not None:
+            return approved
 
     plan = coordinator.frozen(db, run)
     pending_plan = bool(plan and plan.approval_status == "pending" and run.plan_pending)
@@ -2829,8 +2871,9 @@ def journal_control(db, owner, tool, command_id, result):
 
 
 def mutate(db, owner, tool, args, command_id):
-    """domain.mutate entrance for control.* (voice, chat). start and message are two-phase (propose, then the
-    owner confirms); status, stop and answer stay immediate."""
+    """domain.mutate entrance for control.* (voice, chat). start is two-phase (propose, then the owner confirms);
+    message is two-phase unless owner-origin work names a run (explicit selection or open run on screen);
+    status, stop and answer stay immediate."""
     result = control_command(db, owner, tool, args)
     if tool == "control.start" and isinstance(result, dict) and result.get("status") == "pending_confirmation":
         result = proposal(db, owner, result)
@@ -2911,34 +2954,28 @@ def control_dispatch(db, owner, tool, args):
     actor = current()
     if tool == "control.message":
         work = current_work(db)
-        if work is not None and not work.credential_id and work_message(work).strip().lower().rstrip(".! ") == "approved" \
-                and args.text.strip().lower().rstrip(".! ") == "approved":
-            from uuid import UUID as ActionUUID
-
-            from . import agent_decisions
-            selected = args.run_id or args.task_id or device_open_run(db, owner)
-            candidate_runs = ([coordinator.load(db, owner, run_for(db, owner, args, tool))] if selected else
-                              list(db.scalars(select(AgentRun).where(AgentRun.owner_id == owner,
-                                                                    AgentRun.state.not_in(TERMINAL_RUN_STATES)))))
-            waiting = [d for r in candidate_runs for d in agent_decisions.for_run(db, r)
-                       if d["status"] in ("open", "pending")]
-            if len(waiting) == 1 and "approve" in waiting[0]["actions"]:
-                decision = waiting[0]
-                row, _kind, _run = agent_decisions.load(db, owner, decision["id"])
-                asked_at = getattr(row, "frozen_at", getattr(row, "state_since", None))
-                if asked_at is not None and work.created_at < asked_at:
-                    raise DomainError("DECISION_STALE", "The decision changed after this approval message was written.", 409)
-                return agent_decisions.respond(db, owner, decision["id"], agent_decisions.RespondInput(
-                    action_id=ActionUUID(work.id), expected_revision=decision["revision"], action="approve"),
-                    actor=Actor("human"))["result"]
-            if waiting:
-                raise DomainError("DECISION_AMBIGUOUS", "Choose the decision to approve with its button.", 409)
-    if tool == "control.message" and (args.run_id or args.task_id or device_open_run(db, owner)):
-        work = current_work(db)
-        # Only owner-origin work with an explicit selection can bypass the proposal step.
         if work is not None and not work.credential_id:
-            run_id = run_for(db, owner, args, tool)
-            return send_message(db, owner, run_id, MessageInput(text=args.text, mode=args.mode), actor=actor)
+            selected = args.run_id or args.task_id or device_open_run(db, owner)
+            if _is_approved_phrase(work_message(work)) and _is_approved_phrase(args.text):
+                from uuid import UUID as ActionUUID
+
+                candidate_runs = ([coordinator.load(db, owner, run_for(db, owner, args, tool))] if selected else
+                                  list(db.scalars(select(AgentRun).where(AgentRun.owner_id == owner,
+                                                                        AgentRun.state.not_in(TERMINAL_RUN_STATES)))))
+                approved = _intercept_semantic_approval(
+                    db,
+                    owner,
+                    candidate_runs,
+                    actor=Actor("human"),
+                    action_id=ActionUUID(work.id),
+                    work_created_at=work.created_at,
+                )
+                if approved is not None:
+                    return approved
+            # Only owner-origin work with an explicit selection can bypass the proposal step.
+            if selected:
+                run_id = run_for(db, owner, args, tool)
+                return send_message(db, owner, run_id, MessageInput(text=args.text, mode=args.mode), actor=actor)
     if tool in ("control.start", "control.message"):
         result = propose(db, owner, account(db, owner), tool, args, actor)
         if tool != "control.message":

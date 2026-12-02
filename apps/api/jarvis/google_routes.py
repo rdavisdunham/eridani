@@ -1,8 +1,6 @@
 import asyncio
 import logging
 import secrets
-import time
-from collections import defaultdict, deque
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -20,6 +18,7 @@ from .google_calendar import availability, connection_status, queue_sync
 from .google_schema import CalendarRead
 from .google_writes import read_event, write_status
 from .models import GoogleOAuthAttempt, Job
+from .rate_limit import SlidingWindowRateLimiter
 
 
 class OAuthLogFilter(logging.Filter):
@@ -37,7 +36,7 @@ class OAuthLogFilter(logging.Filter):
 
 
 logging.getLogger("uvicorn.access").addFilter(OAuthLogFilter())
-oauth_attempts = defaultdict(deque)
+oauth_attempts = SlidingWindowRateLimiter(limit=10, window_seconds=60.0)
 router = APIRouter()
 User = Annotated[Identity, Depends(authenticate)]
 
@@ -64,12 +63,8 @@ def options():
 @router.post("/api/v1/auth/google/start")
 def start(body: Start, request: Request):
     key = client_ip(request)
-    attempts, clock = oauth_attempts[key], time.monotonic()
-    while attempts and attempts[0] < clock - 60:
-        attempts.popleft()
-    if len(attempts) >= 10:
+    if not oauth_attempts.allow(key):
         raise DomainError("RATE_LIMITED", "Wait a minute before starting Google sign-in again.", 429)
-    attempts.append(clock)
     session_hash = None
     if body.purpose != "login":
         authenticate(request)

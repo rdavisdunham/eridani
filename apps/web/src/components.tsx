@@ -265,7 +265,7 @@ export function TaskDialog({
     due_date: z.string().date().or(z.literal("")).nullable(),
     due_time: z
       .string()
-      .regex(/^$|^\\d{2}:\\d{2}(:\\d{2})?$/)
+      .regex(/^$|^\d{2}:\d{2}(:\d{2})?$/)
       .nullable(),
     due_timezone: z.string().max(100).nullable(),
     estimate_minutes: z.number().int().min(1).max(100000).nullable(),

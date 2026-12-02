@@ -167,7 +167,7 @@ def digest(material) -> str:
 
 
 def request(material) -> dict:
-    from .memory_learning import EXTRACTION_MODEL
+    from .llm_gateway import EXTRACTION_MODEL
 
     return {
         "model": EXTRACTION_MODEL,
@@ -187,7 +187,7 @@ def request(material) -> dict:
 @feature("about_you")
 def ask(owner, body):
     from .agent_judge import cost
-    from .memory_learning import EXTRACTION_MODEL, profile_request
+    from .llm_gateway import EXTRACTION_MODEL, profile_request
 
     started = time.monotonic()
     try:

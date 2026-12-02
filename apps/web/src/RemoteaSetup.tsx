@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy, RefreshCw, Stethoscope } from "lucide-react";
 import { api, post } from "./api";
+import { copyText } from "./copy";
 import { useAgentRefresh } from "./remotea-refresh";
 import { ago } from "./remotea-model";
 import {
@@ -11,8 +12,8 @@ import {
 /** The one-time setup code after Enable or New setup code: copy it, then paste it into `remotea eridani setup`. */
 export function SetupCodeBox({ code, onDone }: { code: string; onDone: () => void }) {
   const [copied, setCopied] = useState(false), [error, setError] = useState("");
-  const copy = () => navigator.clipboard.writeText(code).then(() => setCopied(true))
-    .catch(() => setError("Copy is unavailable here. Select the text to copy it."));
+  const copy = () => copyText(code).then(ok => ok ? setCopied(true)
+    : setError("Copy is unavailable here. Select the text to copy it."));
   return <div className="bot-secret remotea-setup-code" role="region" aria-label="remotea setup code">
     <strong>Copy this setup code now</strong>
     <p>It holds the link key and the key for your coding agents, and is shown only once. Run <code>{SETUP_COMMAND}</code> in

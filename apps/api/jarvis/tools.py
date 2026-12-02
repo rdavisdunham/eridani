@@ -1,12 +1,13 @@
+import asyncio
 import json
 from datetime import date
 
 from sqlalchemy import select
 
 from .db import session_scope
-from .domain import COMMANDS, NOT_NULL, DomainError, execute, owned, serial
+from .domain import COMMANDS, NOT_NULL, DomainError, execute, owned, serial, serial_notifications
 from .memory_service import semantic_search
-from .models import Memory, Note, Notification, Occurrence, Project, Schedule, Task
+from .models import Memory, Note, Notification, Project, Schedule, Task
 from .planner_schema import PlanRequest
 from .ui_control import dispatch, get_context
 
@@ -607,7 +608,7 @@ async def call_tool(owner, turn_id, index, name, arguments, *, device=None, conv
         from .bot_access import READ_SCOPES, current_id
         if current_id() and name in READ_SCOPES:
             from .external_service import backend_read
-            result = await __import__("asyncio").to_thread(backend_read, name, arguments, conversation_id)
+            result = await asyncio.to_thread(backend_read, name, arguments, conversation_id)
         else:
             result=await _call_tool(owner,turn_id,index,name,arguments,device=device,conversation_id=conversation_id)
         check_device(owner,device)
@@ -671,7 +672,7 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
     if name == "session_search":
         from .agent_sessions import search as sessions
 
-        return await __import__("asyncio").to_thread(sessions, owner, SessionListing.model_validate(arguments))
+        return await asyncio.to_thread(sessions, owner, SessionListing.model_validate(arguments))
     if name in {"record_search", "search_select", "search_feedback"}:
         from .access import actor, execution
         from . import search_service, search_learning
@@ -682,7 +683,7 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
             if name == "search_feedback":
                 return search_learning.feedback(db,owner,account,SearchFeedback.model_validate(arguments))
         grant=execution.get()
-        return await __import__("asyncio").to_thread(search_service.search,owner,account,arguments,
+        return await asyncio.to_thread(search_service.search,owner,account,arguments,
             conversation_id=conversation_id,work_id=grant["id"] if grant else None,request_key=f"{turn_id}:{index}")
     if name in {"work_list", "work_cancel", "work_revert"}:
         from .access import actor, authorize_execution
@@ -775,7 +776,7 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
     if name == "planning_suggest":
         from .planner import propose
 
-        return await __import__("asyncio").to_thread(propose, owner, arguments)
+        return await asyncio.to_thread(propose, owner, arguments)
     if name == "time_resolve":
         from .time_tools import resolve_time
 
@@ -805,7 +806,7 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
         from .models import Job
 
         if name == "linear_compare":
-            return await __import__("asyncio").to_thread(
+            return await asyncio.to_thread(
                 linear_commands.comparison, owner, arguments["task_id"]
             )
         with session_scope() as db:
@@ -829,7 +830,7 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
         from .models import PlanningEntry
 
         if name == "planning_compare":
-            return await __import__("asyncio").to_thread(planning.comparison, owner, arguments["entry_id"])
+            return await asyncio.to_thread(planning.comparison, owner, arguments["entry_id"])
         with session_scope() as db:
             return planning.data(db, owned(db, PlanningEntry, arguments["entry_id"], owner))
     if name in {"calendar_event_read", "calendar_write_status"}:
@@ -840,7 +841,7 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
                 args = CalendarRead.model_validate(arguments)
             except ValidationError:
                 raise DomainError("INVALID_ARGUMENT", "Choose an event and its scope.") from None
-            return await __import__("asyncio").to_thread(read_event, owner, args)
+            return await asyncio.to_thread(read_event, owner, args)
         with session_scope() as db:
             return write_status(db, owner, str(arguments.get("job_id", "")))
     if name in {"calendar_connection", "calendar_sync", "calendar_availability"}:
@@ -853,7 +854,7 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
         except jsonschema.ValidationError:
             raise DomainError("INVALID_ARGUMENT", "Invalid calendar request.")
         if name == "calendar_availability":
-            return await __import__("asyncio").to_thread(
+            return await asyncio.to_thread(
                 availability, owner, arguments["start"], arguments["end"], arguments.get("minutes", 30)
             )
         with session_scope() as db:
@@ -874,12 +875,12 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
         if name == "note_extract":
             from .notes import suggest_tasks
 
-            return await __import__("asyncio").to_thread(suggest_tasks, owner, arguments["note_id"])
+            return await asyncio.to_thread(suggest_tasks, owner, arguments["note_id"])
         if name == "note_search":
             from .notes import list_notes, search_notes
 
             if arguments.get("semantic") and arguments.get("query") and not arguments.get("archived"):
-                return await __import__("asyncio").to_thread(
+                return await asyncio.to_thread(
                     search_notes,
                     owner,
                     arguments["query"],
@@ -1066,17 +1067,7 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
                 .order_by(Notification.created_at.desc())
                 .limit(30)
             )
-            return {
-                "notifications": [
-                    {
-                        **serial(n),
-                        "schedule_id": db.get(Occurrence, n.occurrence_id).schedule_id
-                        if n.occurrence_id
-                        else None,
-                    }
-                    for n in rows
-                ]
-            }
+            return {"notifications": serial_notifications(db, rows)}
     if name == "task_list":
         from .task_tools import list_tasks
 
@@ -1138,8 +1129,6 @@ async def _call_tool(owner, turn_id, index, name, arguments, *, device=None, con
         from .setup_synthesis import wait
         return {**result, "data": await wait(owner, result["data"]["job_id"])}
     if name in {"calendar.create", "calendar.update", "calendar.delete", "calendar.respond", "calendar.response_revert"}:
-        import asyncio
-
         from .google_writes import TERMINAL, write_status
 
         for _ in range(12):

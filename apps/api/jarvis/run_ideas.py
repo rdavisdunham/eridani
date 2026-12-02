@@ -161,7 +161,7 @@ def turn_ended(db, run):
 
 
 def request(text) -> dict:
-    from .memory_learning import EXTRACTION_MODEL
+    from .llm_gateway import EXTRACTION_MODEL
 
     item = {"type": "object", "additionalProperties": False, "required": ["title", "summary", "why", "size"],
             "properties": {"title": {"type": "string"}, "summary": {"type": "string"}, "why": {"type": "string"},
@@ -178,7 +178,7 @@ def request(text) -> dict:
 @feature("run_ideas")
 def ask(owner, body):
     from .agent_judge import cost
-    from .memory_learning import EXTRACTION_MODEL, extraction_request
+    from .llm_gateway import EXTRACTION_MODEL, extraction_request
 
     started = time.monotonic()
     try:

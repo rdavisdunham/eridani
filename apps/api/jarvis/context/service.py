@@ -533,47 +533,54 @@ def _raw_items(db, caller: Caller, scope: ScopePredicate, hits: list[Hit]) -> tu
     return items, len(raw) - len(items)
 
 
+def _search_in_session(db, caller: Caller, args: SearchInput, vector, *, at: datetime | None = None) -> dict:
+    at = at or now()
+    scope = _scope(caller.owner, entity=args.entity, kinds=args.kinds, valid_at=args.valid_at,
+                   known_at=args.known_at, history=args.include_history)
+    if args.query:
+        hits, semantic_ok = _ranked(db, caller, scope, args.query, vector, limit=args.limit,
+                                    raw=args.include_raw, at=at)
+        semantic = "available" if semantic_ok else "unavailable"
+    else:
+        hits, semantic = _browse(db, scope, args.limit, at), "not_used"
+    caller = _again(db, caller)
+    assertions, dropped = _assertion_items(db, caller, scope, hits, at, ranked=bool(args.query))
+    raw, dropped_raw = _raw_items(db, caller, scope, hits)
+    results = [item for h in hits if (item := assertions.get(h.id) or raw.get(h.id))]
+    gaps = _withheld(dropped + dropped_raw)
+    if semantic == "unavailable":
+        gaps.append("Semantic search is unavailable right now; results are keyword matches only.")
+    if not results:
+        about = " about this " + args.entity.entity_type.replace("_", " ") if args.entity else ""
+        gaps.append(f"No meeting context{about} matches" + (" this question." if args.query else "."))
+    refs = [(e["entity_type"], e.get("entity_id")) for item in results for e in item.get("entities", [])]
+    if args.entity:
+        refs.append((args.entity.entity_type, args.entity.entity_id))
+    return {
+        "query": args.query,
+        "scope": {"entity": args.entity.model_dump(exclude_none=True) if args.entity else None,
+                  "kinds": list(args.kinds), "valid_at": _iso(args.valid_at), "known_at": _iso(args.known_at),
+                  "include_history": args.include_history},
+        "semantic": semantic,
+        "results": results,
+        "names": names(db, caller, refs),
+        "gaps": gaps,
+        "next": ("context_evidence(assertion_id) for every supporting and contradicting span; "
+                 "context_source(source_id, segment_start) for the transcript around a citation."
+                 + ("" if args.include_history else " " + HISTORY_HINT)),
+    }
+
+
 def search(args: SearchInput, *, at: datetime | None = None) -> dict:
+    if args.query:
+        with session_scope() as db:
+            caller = authorize(db)
+        vector = _vector(caller.owner, args.query)
+        with session_scope() as db:
+            return _search_in_session(db, caller, args, vector, at=at)
     with session_scope() as db:
         caller = authorize(db)
-    vector = _vector(caller.owner, args.query) if args.query else None
-    with session_scope() as db:
-        caller = authorize(db)
-        at = at or now()
-        scope = _scope(caller.owner, entity=args.entity, kinds=args.kinds, valid_at=args.valid_at,
-                       known_at=args.known_at, history=args.include_history)
-        if args.query:
-            hits, semantic_ok = _ranked(db, caller, scope, args.query, vector, limit=args.limit,
-                                        raw=args.include_raw, at=at)
-            semantic = "available" if semantic_ok else "unavailable"
-        else:
-            hits, semantic = _browse(db, scope, args.limit, at), "not_used"
-        caller = _again(db, caller)
-        assertions, dropped = _assertion_items(db, caller, scope, hits, at, ranked=bool(args.query))
-        raw, dropped_raw = _raw_items(db, caller, scope, hits)
-        results = [item for h in hits if (item := assertions.get(h.id) or raw.get(h.id))]
-        gaps = _withheld(dropped + dropped_raw)
-        if semantic == "unavailable":
-            gaps.append("Semantic search is unavailable right now; results are keyword matches only.")
-        if not results:
-            about = " about this " + args.entity.entity_type.replace("_", " ") if args.entity else ""
-            gaps.append(f"No meeting context{about} matches" + (" this question." if args.query else "."))
-        refs = [(e["entity_type"], e.get("entity_id")) for item in results for e in item.get("entities", [])]
-        if args.entity:
-            refs.append((args.entity.entity_type, args.entity.entity_id))
-        return {
-            "query": args.query,
-            "scope": {"entity": args.entity.model_dump(exclude_none=True) if args.entity else None,
-                      "kinds": list(args.kinds), "valid_at": _iso(args.valid_at), "known_at": _iso(args.known_at),
-                      "include_history": args.include_history},
-            "semantic": semantic,
-            "results": results,
-            "names": names(db, caller, refs),
-            "gaps": gaps,
-            "next": ("context_evidence(assertion_id) for every supporting and contradicting span; "
-                     "context_source(source_id, segment_start) for the transcript around a citation."
-                     + ("" if args.include_history else " " + HISTORY_HINT)),
-        }
+        return _search_in_session(db, caller, args, None, at=at)
 
 
 # ---------------------------------------------------------------- briefs
@@ -672,33 +679,40 @@ def _query_brief(db, caller: Caller, args: BriefInput, vector, at: datetime) -> 
     return {"basis": "query", "query": args.query, "sections": sections, "gaps": gaps}
 
 
+def _brief_in_session(db, caller: Caller, args: BriefInput, vector, *, at: datetime | None = None) -> dict:
+    at = at or now()
+    if args.entity is None:
+        result = _query_brief(db, caller, args, vector, at)
+        caller = _again(db, caller)
+    else:
+        stored = briefs.get_brief(db, caller.owner, args.entity.entity_type, args.entity.entity_id, at=at)
+        if stored.get("basis") == "rebuilt":
+            _resynthesize(db, caller.owner, args.entity)
+        caller = _again(db, caller)
+        sections, gaps = _claims(db, caller, stored.get("sections", []), args.sections, at,
+                                 history=args.include_history)
+        result = {"basis": stored.get("basis"), "brief_id": stored.get("brief_id"),
+                  "version": stored.get("version"), "built_at": stored.get("built_at"),
+                  "stale": bool(stored.get("stale")), "notice": stored.get("notice"),
+                  "entity": stored.get("entity"), "next_meeting": stored.get("next_meeting"),
+                  "sections": sections, "gaps": gaps}
+        if args.include_history:
+            result["history"] = _ended_about(db, caller, args.entity, at)
+    if not args.include_history:
+        result["next"] = HISTORY_HINT
+    return result
+
+
 def brief(args: BriefInput, *, at: datetime | None = None) -> dict:
+    if args.query and not args.entity:
+        with session_scope() as db:
+            caller = authorize(db)
+        vector = _vector(caller.owner, args.query)
+        with session_scope() as db:
+            return _brief_in_session(db, caller, args, vector, at=at)
     with session_scope() as db:
         caller = authorize(db)
-    vector = _vector(caller.owner, args.query) if args.query and not args.entity else None
-    with session_scope() as db:
-        caller = authorize(db)
-        at = at or now()
-        if args.entity is None:
-            result = _query_brief(db, caller, args, vector, at)
-            caller = _again(db, caller)
-        else:
-            stored = briefs.get_brief(db, caller.owner, args.entity.entity_type, args.entity.entity_id, at=at)
-            if stored.get("basis") == "rebuilt":
-                _resynthesize(db, caller.owner, args.entity)
-            caller = _again(db, caller)
-            sections, gaps = _claims(db, caller, stored.get("sections", []), args.sections, at,
-                                     history=args.include_history)
-            result = {"basis": stored.get("basis"), "brief_id": stored.get("brief_id"),
-                      "version": stored.get("version"), "built_at": stored.get("built_at"),
-                      "stale": bool(stored.get("stale")), "notice": stored.get("notice"),
-                      "entity": stored.get("entity"), "next_meeting": stored.get("next_meeting"),
-                      "sections": sections, "gaps": gaps}
-            if args.include_history:
-                result["history"] = _ended_about(db, caller, args.entity, at)
-        if not args.include_history:
-            result["next"] = HISTORY_HINT
-        return result
+        return _brief_in_session(db, caller, args, None, at=at)
 
 
 # ---------------------------------------------------------------- evidence and source drill-down

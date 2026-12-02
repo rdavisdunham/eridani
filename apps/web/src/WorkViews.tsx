@@ -12,7 +12,6 @@ import {
   ChartNoAxesGantt,
 } from "lucide-react";
 import type { Task } from "./types";
-import { TaskRow } from "./components";
 import { shiftDate } from "./workspace";
 import {
   dayOffset,
@@ -498,46 +497,5 @@ export function Timeline({
           ),
       )}
     </section>
-  );
-}
-
-export function GroupedTaskList({
-  tasks,
-  group,
-  today,
-  busy,
-  onOpen,
-  onToggle,
-}: {
-  tasks: Task[];
-  group: WorkGroup;
-  today: string;
-  busy: boolean;
-  onOpen: (t: Task) => void;
-  onToggle: (t: Task) => void;
-}) {
-  return (
-    <>
-      {groupedTasks(tasks, group)
-        .filter((g) => g.tasks.length)
-        .map((g) => (
-          <section className="task-group" key={g.key}>
-            <h3>
-              {g.label}
-              <span>{g.tasks.length}</span>
-            </h3>
-            {g.tasks.map((task) => (
-              <TaskRow
-                key={task.id}
-                task={task}
-                today={today}
-                busy={busy}
-                onOpen={() => onOpen(task)}
-                onToggle={() => onToggle(task)}
-              />
-            ))}
-          </section>
-        ))}
-    </>
   );
 }

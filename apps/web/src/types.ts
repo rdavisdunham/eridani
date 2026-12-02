@@ -342,7 +342,7 @@ export interface ChatMessage {
   pending?: boolean;
 }
 
-export type VoiceProvider = "realtime" | "live";
+export type VoiceProvider = "live";
 export type UIAction = import("zod").input<
   typeof import("./site-actions").actionSchema
 >;

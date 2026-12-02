@@ -26,9 +26,13 @@ from .config import get_settings
 from .db import session_scope
 from .latency import mark
 from .observability import content_security_policy, init_sentry
-from .domain import DomainError, execute, owned, preferences, serial
+from .domain import DomainError, execute, owned, preferences, serial, serial_many, serial_notifications
 from .google_routes import router as google_router
 from .memory_service import semantic_search
+from .rate_limit import SlidingWindowRateLimiter
+from .setup import Finish as SetupFinish
+from .setup import ModeChange as SetupMode
+from .setup import Start as SetupStart
 from .models import (
     AuthSession,
     Command,
@@ -40,7 +44,6 @@ from .models import (
     Note,
     NoteTaskLink,
     Notification,
-    Occurrence,
     Project,
     PushSubscription,
     Schedule,
@@ -137,7 +140,7 @@ app.include_router(context_owner_router)
 app.mount("/api/v1/external/mcp", mcp_mount)
 app.router.routes.append(Route("/api/v1/external/mcp", mcp_bare_path))
 User = Annotated[Identity, Depends(authenticate)]
-login_attempts = defaultdict(deque)
+login_attempts = SlidingWindowRateLimiter(limit=10, window_seconds=60.0)
 
 
 @app.exception_handler(DomainError)
@@ -201,11 +204,19 @@ async def security(request, call_next):
             except DomainError as exc:
                 return JSONResponse({"error": {"code": exc.code, "message": exc.message}}, status_code=exc.status)
         # A long retrieval cannot return shared data after access was revoked.
-        if request.url.path.startswith("/api/v1/") and not request.url.path.startswith(("/api/v1/accounts","/api/v1/auth","/api/v1/integrations/google/unlink","/api/v1/external/")) and response.status_code < 400:
-            try:
-                await run_in_threadpool(authenticate, request)
-            except DomainError as exc:
-                return JSONResponse({"error":{"code":exc.code,"message":exc.message}},status_code=exc.status)
+        # Personal-workspace requests already authenticated via Depends(authenticate) skip the redundant DB query;
+        # shared-workspace and uncached requests still recheck post-handler against mid-request revocation.
+        if (
+            request.url.path.startswith("/api/v1/")
+            and not request.url.path.startswith(("/api/v1/accounts", "/api/v1/auth", "/api/v1/integrations/google/unlink", "/api/v1/external/"))
+            and response.status_code < 400
+        ):
+            cached = getattr(request.state, "authenticated_identity", None)
+            if cached is None or cached.owner_id != cached.account_id:
+                try:
+                    await run_in_threadpool(authenticate, request)
+                except DomainError as exc:
+                    return JSONResponse({"error": {"code": exc.code, "message": exc.message}}, status_code=exc.status)
     finally:
         principal.reset(token)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -248,21 +259,6 @@ class ChatInput(Input):
     purpose: Literal["setup"] | None = None
 
 
-class SetupStart(Input):
-    mode: Literal["voice", "typed"] = "typed"
-    focus: Literal["both", "organization", "about_you"] = "both"
-    restart: bool = False
-
-
-class SetupMode(Input):
-    mode: Literal["voice", "typed"]
-
-
-class SetupFinish(Input):
-    status: Literal["completed", "abandoned"] = "completed"
-    delete_conversation: bool = False
-
-
 class PushInput(Input):
     endpoint: str = Field(max_length=4096)
     keys: dict[str, str]
@@ -290,15 +286,10 @@ def ready():
 @app.post("/api/v1/auth/login")
 def login(body: Login, request: Request):
     key = client_ip(request)
-    attempts = login_attempts[key]
-    clock = time.monotonic()
-    while attempts and attempts[0] < clock - 60:
-        attempts.popleft()
-    if len(attempts) >= 10:
+    if not login_attempts.allow(key):
         raise DomainError("RATE_LIMITED", "Wait a minute before trying another pairing code.", 429)
-    attempts.append(clock)
     token, csrf = sign_in(body.token)
-    attempts.clear()
+    login_attempts.reset(key)
     response = JSONResponse({"csrf": csrf})
     response.set_cookie(
         "jarvis_session",
@@ -458,16 +449,16 @@ def setup_state(user: User):
 
 @app.post("/api/v1/setup/start")
 def setup_start(body: SetupStart, user: User):
-    from .setup import Start, start
+    from .setup import start
     with session_scope() as db:
-        return start(db, user.owner_id, user.device_id, Start(**body.model_dump()))
+        return start(db, user.owner_id, user.device_id, body)
 
 
 @app.post("/api/v1/setup/mode")
 def setup_mode(body: SetupMode, user: User):
-    from .setup import ModeChange, set_mode
+    from .setup import set_mode
     with session_scope() as db:
-        return set_mode(db, user.owner_id, ModeChange(**body.model_dump()))
+        return set_mode(db, user.owner_id, body)
 
 
 @app.post("/api/v1/setup/propose")
@@ -487,9 +478,9 @@ def setup_proposal(proposal_id: str, user: User):
 
 @app.post("/api/v1/setup/finish")
 def setup_finish(body: SetupFinish, user: User):
-    from .setup import Finish, finish
+    from .setup import finish
     with session_scope() as db:
-        return finish(db, user.owner_id, Finish(**body.model_dump()))
+        return finish(db, user.owner_id, body)
 
 @app.get("/api/v1/projects")
 def projects(user: User):
@@ -612,7 +603,7 @@ def tasks(
             query = query.where(Task.id < before)
         rows = list(db.scalars(query.order_by(Task.id.desc()).limit(max(1, min(limit, 200)) + 1)))
         return {
-            "items": [serial(t) for t in rows[:limit]],
+            "items": serial_many(db, rows[:limit], user.owner_id),
             "next_cursor": rows[limit - 1].id if len(rows) > limit else None,
         }
 
@@ -648,22 +639,18 @@ def notifications(user: User):
     from .notices import VEHICLES
 
     with session_scope() as db:
-        return {
-            "items": [
-                {
-                    **serial(n),
-                    "schedule_id": db.get(Occurrence, n.occurrence_id).schedule_id
-                    if n.occurrence_id
-                    else None,
-                }
-                for n in db.scalars(
-                    select(Notification)
-                    .where(Notification.owner_id == user.owner_id, Notification.category.not_in(["work_result", *sorted(VEHICLES)]), Notification.dismissed_at.is_(None), (Notification.category != "deadline") | (Notification.scheduled_at <= now()))
-                    .order_by(Notification.created_at.desc())
-                    .limit(100)
-                )
-            ]
-        }
+        rows = db.scalars(
+            select(Notification)
+            .where(
+                Notification.owner_id == user.owner_id,
+                Notification.category.not_in(["work_result", *sorted(VEHICLES)]),
+                Notification.dismissed_at.is_(None),
+                (Notification.category != "deadline") | (Notification.scheduled_at <= now()),
+            )
+            .order_by(Notification.created_at.desc())
+            .limit(100)
+        )
+        return {"items": serial_notifications(db, rows)}
 
 
 @app.post("/api/v1/push")

@@ -15,6 +15,7 @@ from pydantic import AwareDatetime
 from starlette.concurrency import run_in_threadpool
 
 from ... import bot_access
+from ...bot_access import external_identity
 from ...db import session_scope
 from ...domain import DomainError
 from .. import connectors, imports, sources
@@ -27,14 +28,7 @@ def body_limit() -> int:
     return context_settings.current().max_source_chars * 2 + 100_000
 
 
-async def _identity(request: Request):
-    # Same as external_routes.external_identity; kept local so this module does not import external_routes.
-    identity = await run_in_threadpool(bot_access.authenticate, request)
-    with bot_access.bind(identity):
-        yield identity
-
-
-Bot = Annotated[str, Depends(_identity)]
+Bot = Annotated[str, Depends(external_identity)]
 router = APIRouter(tags=["Meeting context"])
 
 

@@ -22,13 +22,13 @@ export class WakeWord {
   private candidate = "";
   private request = "";
   private bias = true;
-  constructor(private wake:(request:string)=>void, private status:(message:string)=>void,
+  constructor(private wake:(request:string)=>void,
     private options:{started?:()=>void; failed?:(reason:string)=>void; ended?:()=>void; negative?:()=>void;
       track?:MediaStreamTrack; sharedTrackValidated?:boolean} = {}) {}
   start() {
     this.stop();
     const Type = recognitionType();
-    if (!Type) { this.options.failed?.("unavailable"); this.status("Wake unavailable. Tap voice to talk."); return; }
+    if (!Type) { this.options.failed?.("unavailable"); return; }
     this.enabled = true;
     const sharedTrackValidated = this.options.sharedTrackValidated ?? validatesAudioTrack(Type,this.options.track);
     const recognition = new Type(); this.recognition = recognition;

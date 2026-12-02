@@ -40,7 +40,7 @@ export function PriorityControl({value, disabled, onChange}: {value: number; dis
   </div>;
 }
 
-function FieldValue({field,value,choices,disabled,onSave,className}:{field:SchemaField;value:unknown;choices:CustomRecord[];disabled:boolean;onSave:(v:unknown)=>void;className?:string}){
+function FieldValue({field,value,choices,disabled,zone,onSave,className}:{field:SchemaField;value:unknown;choices:CustomRecord[];disabled:boolean;zone:string;onSave:(v:unknown)=>void;className?:string}){
   const [draft,setDraft]=useState(value===null||value===undefined?"":String(value));const focused=useRef(false);
   useEffect(()=>{if(!focused.current)setDraft(value===null||value===undefined?"":String(value));},[value]);
   const base={disabled,"aria-label":field.name,className};
@@ -51,7 +51,7 @@ function FieldValue({field,value,choices,disabled,onSave,className}:{field:Schem
   const events={onFocus:()=>{focused.current=true;},onBlur:save};
   if(field.kind==="long_text")return <textarea {...base} {...events} value={draft} rows={2} placeholder="Empty" onChange={e=>setDraft(e.target.value)}/>;
   if(field.binding==="assignee")return <AssigneePicker value={{name:value?String(value):"owner"}} disabled={disabled} onChange={o=>onSave(o.name)}/>;
-  if(field.kind==="date")return <DateField label={field.name} value={value?String(value):null} today={dayInZone(browserZone())} empty="Not set" disabled={disabled} buttonClassName={"prop-text"+(className?" "+className:"")} onChange={c=>{if(c.date!==(value??null))onSave(c.date);}}/>;
+  if(field.kind==="date")return <DateField label={field.name} value={value?String(value):null} today={dayInZone(zone)} empty="Not set" disabled={disabled} buttonClassName={"prop-text"+(className?" "+className:"")} onChange={c=>{if(c.date!==(value??null))onSave(c.date);}}/>;
   const type=field.binding==="due_time"?"time":field.kind==="date"?"date":field.kind==="datetime"?"datetime-local":field.kind==="number"?"number":"text";
   const input=<input {...base} {...events} type={type} value={draft} data-empty={draft===""} placeholder={field.binding==="due_timezone"?"Time zone":"Empty"}
     min={field.binding==="estimate_minutes"?1:undefined} onChange={e=>setDraft(e.target.value)}
@@ -72,6 +72,7 @@ export function RecordCard({schema,initial,choices:initialChoices,canEdit,onClos
   const [localNotes,setLocalNotes]=useState(initial.local_notes??"");
   const [notice,setNotice]=useState("");
   const host=useTaskCardHost();
+  const zone=host?.timezone||browserZone();
   const [failed,setFailed]=useState<Record<string,unknown>|null>(null);
   const [comparison,setComparison]=useState<CustomRecord|null>(null);
   const current=useRef(row);current.current=row;const flight=useRef<Promise<unknown>|null>(null);
@@ -89,7 +90,7 @@ export function RecordCard({schema,initial,choices:initialChoices,canEdit,onClos
       .catch(e=>moveToast.show({message:(e as Error).message})).finally(()=>setMoving(false));
   };
   const [alert,setAlert]=useState<{revision:number;deadline_alert:string;alert_urgent:boolean}|null>(null);
-  useEffect(()=>{if(row.task_id)void api<{revision:number;deadline_alert:string;alert_urgent:boolean}>("/tasks/"+row.task_id).then(setAlert);},[row.task_id,row.revision]);
+  useEffect(()=>{if(!row.task_id)return;let live=true;void api<{revision:number;deadline_alert:string;alert_urgent:boolean}>("/tasks/"+row.task_id).then(a=>{if(live)setAlert(a);}).catch(()=>{});return()=>{live=false;};},[row.task_id,row.revision]);
   const alertSave=async(values:Record<string,unknown>)=>{if(!alert||!row.task_id)return;const task=await run<{revision:number;deadline_alert:string;alert_urgent:boolean}>("task.update",{task_id:row.task_id,expected_revision:alert.revision,...values});setAlert(task);setRow(await api<CustomRecord>("/structure/records/"+row.id));await onChanged();};
   useEffect(()=>{let live=true;void api<CustomRecord>("/structure/records/"+row.id).then(r=>live&&setContents(r.contents)).catch(()=>{});
     void api<{items:CustomRecord[];next_offset:number|null}>("/structure/browse?parent_id="+row.id+"&limit=30&offset="+childOffset).then(r=>{if(live){setChildren(r.items);setChildNext(r.next_offset);}}).catch(()=>{});
@@ -124,7 +125,7 @@ export function RecordCard({schema,initial,choices:initialChoices,canEdit,onClos
   const childType=schema.types.find(v=>v.id==="task"&&!v.archived&&v.parent_types.includes(row.type_id))??schema.types.find(v=>!v.archived&&v.capabilities.includes("work")&&v.parent_types.includes(row.type_id));
   const fields=t.fields.filter(f=>f.visible&&!f.archived);
   const byBinding=(binding:string)=>fields.find(f=>f.binding===binding);
-  const field=(f:SchemaField,className?:string)=><FieldValue key={f.id} className={className} field={f} value={row.values[f.id]} choices={choices} disabled={locked} onSave={v=>void save({values:{[f.id]:v}}).catch(()=>{})}/>;
+  const field=(f:SchemaField,className?:string)=><FieldValue key={f.id} className={className} field={f} value={row.values[f.id]} choices={choices} disabled={locked} zone={zone} onSave={v=>void save({values:{[f.id]:v}}).catch(()=>{})}/>;
   const inherited=(f:SchemaField)=><>{f.inherit&&!row.inherited[f.id]&&canEdit&&<span className="prop-note"><button className="text-button" onClick={()=>void save({reset_fields:[f.id]}).catch(()=>{})}>Use inherited value</button></span>}
     {row.inherited[f.id]&&<span className="prop-note">From {choices.find(r=>r.id===row.inherited[f.id])?.title??"main home"}</span>}</>;
   const due=DUE.map(byBinding).filter((f):f is SchemaField=>!!f);
@@ -196,8 +197,8 @@ export function RecordCard({schema,initial,choices:initialChoices,canEdit,onClos
             {row.task_id&&!OVERVIEW_TYPES.includes(row.type_id)&&<PlacementNote recordId={row.id} revision={row.revision} canEdit={!locked} onFile={(id,title)=>moveHome(id,{id,title,type_id:"",path:""})}/>}</Prop>
           {!!t.statuses.length&&<Prop label="Status"><select aria-label="Status" value={row.status_id??""} disabled={locked} onChange={e=>void save({status_id:e.target.value||null}).catch(()=>{})}>{!t.capabilities.includes("work")&&<option value="">Empty</option>}{t.statuses.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></Prop>}
           {dueDate?<Prop label="Due" hint={due.map(f=>f.description).join(" ")}>
-            <DateField label="Due date" value={val(dueDate)} today={dayInZone(browserZone())} empty="No deadline" disabled={locked}
-              time={dueTime?{value:val(dueTime),zone:val(dueZone),homeZone:browserZone()}:undefined}
+            <DateField label="Due date" value={val(dueDate)} today={dayInZone(zone)} empty="No deadline" disabled={locked}
+              time={dueTime?{value:val(dueTime),zone:val(dueZone),homeZone:zone}:undefined}
               onChange={c=>void save({values:{[dueDate.id]:c.date,...(dueTime?{[dueTime.id]:c.time??null}:{}),...(dueZone?{[dueZone.id]:c.zone??null}:{})}}).catch(()=>{})}/>
             {due.map(f=><span key={f.id}>{inherited(f)}</span>)}</Prop>
           :!!due.length&&<Prop label="Due" hint={due.map(f=>f.description).join(" ")}><div className="prop-inline">

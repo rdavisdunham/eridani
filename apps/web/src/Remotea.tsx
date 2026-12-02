@@ -1,6 +1,7 @@
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Copy, GitBranch, MonitorSmartphone, Play, Plus, RefreshCw, RotateCcw, Square, SquareTerminal, X } from "lucide-react";
-import { api, ApiError, post } from "./api";
+import { api, ApiError, post, postAction } from "./api";
+import { copyText } from "./copy";
 import { useAgentRefresh } from "./remotea-refresh";
 import { useRemotea, useRemoteaActions } from "./remotea-context";
 import { PendingControls } from "./PendingControls";
@@ -8,14 +9,21 @@ import { AttentionList, Facts, useNow } from "./RunsPanel";
 import { SessionsLedger } from "./Sessions";
 import { SettingRow, SettingsGroup } from "./SettingsLayout";
 import {
-  executionModeLabel, ago, answerableInterviews, ATTENTION_STATES, attentionGroups, baseLine, criteriaBody, reviewPacket, type Host, type ReviewPacket, buildAnswers, criteriaEvidence, hostSummary, interviewAnswers, isSettled, latestAttempt, orderRuns,
-  cutoverSummary, linearOutcomes, orderOptions, paritySummary, place, planReviewBody, POLICY_TEXT, questionMode, recommended, REMOTEA_POLL_MS,
-  defaultScope, runButton, runControls, runLabel, stateLabel, targetOptions, timeline, unmergedGroups, unmergedSummary, verifyLine,
-  isRevisionConflict, latestOnly, latestRun, RUN_CHANGED, runAction, type LatestOnly, type RunAction,
-  type Interview, type NeedsTarget, type Parity, type PlanDecision, type RemoteaSession, type RemoteaStatus, type Run, type RunDetail,
-  type RunQuestion, type TimelineEntry, type Turn, type UnmergedWork, versionLine, type MigrationTarget, type MigrationDraft, migrationBody, migrationDraft, migrationSummary,
+  actorChip, ago, anchoredScrollTop, answerableInterviews, APPROVAL_FACTS, ATTENTION_STATES, attentionGroups, baseLine,
+  brainstormSaid, buildAnswers, canCloseUnconfirmedStop, ciCard, CLOSE_UNCONFIRMED_STOP, criteriaBody, criteriaEvidence,
+  cutoverSummary, defaultScope, dismissQuestion, earlierLine, executionModeLabel, focusSentText, freshnessFacts,
+  hostBusyText, hostSummary, interviewAnswers, isRevisionConflict, isSettled, latestAttempt, latestOnly, latestRun,
+  linearOutcomes, looseSessions, mergeDetail, mergePanel, migrationBody, migrationDraft, migrationSummary,
+  modelFallbackLine, modelLabel, nextOffset, orderOptions, orderRuns, originLabel, paritySummary, place, planApprovalBody,
+  planReviewBody, PLAN_STOPS, POLICY_TEXT, questionMode, recommended, REMOTEA_POLL_MS, reopenButton, reviewFindings,
+  reviewPacket, reviewTitle, RUN_CHANGED, runAction, runButton, runControls, runLabel, scrollAnchor, sessionTargets,
+  stateLabel, targetOptions, terminalFallback, timeline, unmergedGroups, unmergedSummary, unmergedWithRuns, verifyLine,
+  versionLine,
+  type AdvertisedTarget, type Fact, type FocusResult, type FullTurn, type Host, type Interview, type LatestOnly,
+  type MigrationDraft, type MigrationTarget, type NeedsTarget, type Parity, type PlanDecision, type PlanReviewRow,
+  type RemoteaSession, type RemoteaStatus, type ReviewPacket, type Run, type RunAction, type RunDetail, type RunQuestion,
+  type SavedTarget, type SessionTarget, type TimelineEntry, type Turn, type UnmergedWork,
 } from "./remotea-model";
-import { postAction } from "./api";
 import { DecisionCard, DeliveryReceipt, submittedDraft, decisionFor, respondDecision, useReceipts, useRunDraft, workflowAttention, workflowStage } from "./RunWorkflow";
 import { chatByDefault, conversationEntries, drawerStatus, useRunView } from "./RunPresentation";
 import { StageHeader, StageSection, StepList, VerifyCriteria } from "./RunStages";
@@ -29,25 +37,16 @@ import { RunMergePanel } from "./RunMergePanel";
 import { RunLineage, RunRestart } from "./RunRestart";
 import { TaskRoute } from "./TaskRoute";
 import { AutoStartSettings } from "./AutoStartSettings";
-import { modelOptions, plannerDefaultLabel, type ModelOption } from "./RunModels";
+import { modelOptions, plannerDefaultLabel } from "./RunModels";
 import { PlannerModelSetting } from "./PlannerModelSetting";
 import { RouteLabelsSettings } from "./RouteLabelsSettings";
 import { TargetSetupSettings } from "./TargetSetupSettings";
 import { LearningsSettings } from "./LearningsSettings";
 import { focusTarget } from "./run-restart";
-import { anchoredScrollTop, earlierLine, mergeDetail, nextOffset, scrollAnchor, type FullTurn } from "./remotea-model";
-import { focusSentText, reopenButton, terminalFallback, type FocusResult } from "./remotea-model";
-import { APPROVAL_FACTS, ciCard, freshnessFacts, mergePanel, type Fact } from "./remotea-model";
-import { actorChip, brainstormSaid, canCloseUnconfirmedStop, modelFallbackLine, CLOSE_UNCONFIRMED_STOP, hostBusyText, modelLabel, planApprovalBody, PLAN_STOPS, reviewFindings, reviewTitle, type PlanReviewRow } from "./remotea-model";
-import { dismissQuestion, looseSessions, originLabel, sessionTargets, unmergedWithRuns, type AdvertisedTarget, type SavedTarget, type SessionTarget } from "./remotea-model";
 import { Dialog } from "./ux";
 
 import "./remotea.css";
 import "./runs.css";
-
-async function copyText(value: string) {
-  await navigator.clipboard.writeText(value);
-}
 
 function TurnText({ session, turn }: { session: string; turn: Turn }) {
   const [open, setOpen] = useState(false), [full, setFull] = useState<string | null>(null), [error, setError] = useState("");
@@ -103,8 +102,8 @@ function usePageRuns() {
 
 export function Remotea() {
   // The run detail lives in the app shell's side panel (RunPanel), so it stays open across pages.
-  const { openRun } = useRemoteaActions();
-  const [status, setStatus] = useState<RemoteaStatus | null>(null);
+  const { status, unmerged = [] } = useRemotea();
+  const { openRun, refresh: refreshProvider, refreshUnmerged, refreshModelCatalog } = useRemoteaActions();
   const [items, setItems] = useState<RemoteaSession[] | null>(null);
   const [parity, setParity] = useState<Parity | null>(null);
   const [error, setError] = useState(""), [loading, setLoading] = useState(false);
@@ -113,18 +112,17 @@ export function Remotea() {
   const refresh = useCallback(() => {
     setLoading(true);
     Promise.all([
-      api<RemoteaStatus>("/remotea/status"),
       api<{ items: RemoteaSession[] }>("/remotea/sessions"),
       api<Parity>("/remotea/parity"),
-    ]).then(([s, list, p]) => { setStatus(s); setItems(list.items); setParity(p); setError(""); })
+    ]).then(([list, p]) => { setItems(list.items); setParity(p); setError(""); })
       .catch(e => setError((e as Error).message))
       .finally(() => setLoading(false));
   }, []);
   useEffect(() => { refresh(); }, [refresh]);
-  useAgentRefresh(refresh);
+  useEffect(() => { refreshUnmerged(); }, [refreshUnmerged]);
+  useAgentRefresh(useCallback(() => { refresh(); refreshUnmerged(); }, [refresh, refreshUnmerged]));
   const hosts = hostSummary(status?.hosts ?? []);
   const cutover = cutoverSummary(parity);
-  const unmerged = useUnmerged();
   const runs = page.runs ?? [];
   // The runs that get a box (RunList: every active run, then the five most recent settled ones).
   const shown = new Set([...runs.filter(r => !isSettled(r)), ...runs.filter(isSettled).slice(0, 5)].map(r => r.id));
@@ -148,7 +146,7 @@ export function Remotea() {
           <small key={h.id} className="remotea-host-build"> · {line!.text}{line!.dirty && <span className="remotea-dirty" title="Built with uncommitted changes">dirty</span>}</small>)}
       </span>
       <button className="btn btn-primary btn-sm" onClick={() => setStarting(true)}><Plus size={14}/>New session</button>
-      <button className="btn-icon" aria-label="Refresh remotea" disabled={loading} onClick={() => { refresh(); page.refresh(); }}><RefreshCw size={16}/></button>
+      <button className="btn-icon" aria-label="Refresh remotea" disabled={loading} onClick={() => { refresh(); page.refresh(); refreshProvider(); refreshUnmerged(); refreshModelCatalog(); }}><RefreshCw size={16}/></button>
     </section>
     {starting && <NewSessionDialog onClose={() => setStarting(false)} onStarted={id => { setStarting(false); page.refresh(); openRun(id); }}/>}
     {hosts.warning && <p className="remotea-warning" role="alert">{hosts.warning}</p>}
@@ -191,8 +189,10 @@ function NewSessionDialog({ onClose, onStarted }: { onClose: () => void; onStart
   // "ideas": an ideas session (run_ideas.py) instead of a direct conversation.
   const [kind, setKind] = useState<"talk" | "ideas">("talk");
   // The models the chosen computer offers; an ideas session thinks on the strongest unless another is picked.
-  const [catalog, setCatalog] = useState<ModelOption[] | null>(null), [model, setModel] = useState("");
-  useEffect(() => { api<{ models: ModelOption[] }>("/remotea/model-catalog").then(r => setCatalog(r.models ?? [])).catch(() => setCatalog([])); }, []);
+  const { modelCatalog: catalog = null } = useRemotea();
+  const { refreshModelCatalog } = useRemoteaActions();
+  const [model, setModel] = useState("");
+  useEffect(() => { if (catalog === null) refreshModelCatalog(); }, [catalog, refreshModelCatalog]);
   const action = useRef(crypto.randomUUID());
   useEffect(() => {
     api<{ items: SavedTarget[]; advertised: AdvertisedTarget[] }>("/remotea/targets")
@@ -248,20 +248,28 @@ function NewSessionDialog({ onClose, onStarted }: { onClose: () => void; onStart
 }
 
 export function RemoteaSettings({ readOnly, onChanged }: { readOnly: boolean; onChanged: () => void }) {
-  const [status, setStatus] = useState<RemoteaStatus | null>(null), [token, setToken] = useState("");
+  const { enabled, status: providerStatus } = useRemotea();
+  const { refresh } = useRemoteaActions();
+  const [localStatus, setLocalStatus] = useState<RemoteaStatus | null>(null), [token, setToken] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState("");
-  useEffect(() => { void api<RemoteaStatus>("/remotea/status").then(setStatus).catch(e => setError(e.message)); }, []);
+  const status = localStatus ?? providerStatus;
+  useEffect(() => {
+    if (enabled || providerStatus) return;
+    void api<RemoteaStatus>("/remotea/status").then(setLocalStatus).catch(e => setError(e.message));
+  }, [enabled, providerStatus]);
   const change = async (path: string, body?: unknown) => {
     setBusy(true); setError("");
     try {
       const next = await post<RemoteaStatus>(path, body);
-      setStatus(next); setToken(next.token ?? ""); setCode(next.setup_code ?? ""); onChanged();
+      setLocalStatus(next); setToken(next.token ?? ""); setCode(next.setup_code ?? ""); onChanged(); refresh();
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
-  const copy = (value: string, label: string) => copyText(value).then(() => setCopied(label))
-    .catch(() => setError("Copy is unavailable here. Select the text to copy it."));
+  const copy = async (value: string, label: string) => {
+    if (await copyText(value)) setCopied(label);
+    else setError("Copy is unavailable here. Select the text to copy it.");
+  };
   const hosts = hostSummary(status?.hosts ?? []);
   return <SettingsGroup className="remotea-settings" icon={<MonitorSmartphone size={18}/>} title="remotea"
     description="Follow Claude Code and Codex sessions running in your remotea server from this app.">
@@ -409,14 +417,6 @@ export function RunList({ onOpen, hosts, unmerged, preloaded, runs: given, loadE
     {!active.length && <p className="footnote">No runs are active.</p>}
     <AttentionList groups={groups} onOpen={onOpen} cards onDismiss={onDismiss}/>
   </section>;
-}
-
-function useUnmerged() {
-  const [items, setItems] = useState<UnmergedWork[]>([]);
-  const refresh = useCallback(() => { api<{ items: UnmergedWork[] }>("/remotea/unmerged").then(r => setItems(r.items)).catch(() => setItems([])); }, []);
-  useEffect(() => { refresh(); }, [refresh]);
-  useAgentRefresh(refresh);
-  return items;
 }
 
 /** The one Unmerged work list: worktrees with work at risk, grouped worst first, each with its run when there is one.
@@ -872,7 +872,7 @@ export function TerminalFallback({ run, result, onReopen, disabled = false }: {
       <small>{c.label}</small>
       <code>{c.command}</code>
       <button className="btn btn-ghost btn-sm" aria-label={"Copy: " + c.command}
-        onClick={() => void copyText(c.command).then(() => setCopied(c.command), () => setCopied(""))}>
+        onClick={() => void copyText(c.command).then(ok => setCopied(ok ? c.command : ""))}>
         <Copy size={14}/>{copied === c.command ? "Copied" : "Copy"}</button>
     </div>)}
   </div>;
@@ -1225,8 +1225,9 @@ export function RunDrawer({ id, onClose, preloaded }: {
         {bound && run.worker_resume_command && <button className="btn btn-sm btn-ghost" title="Last resort: it opens a separate terminal that is not connected to this run" onClick={() => {
           const command = run.worker_resume_command!;
           void copyText(command).then(
-            () => setNotice("Worker resume command copied. Run it on the worker’s host; it opens a separate terminal that is not connected to this run."),
-            () => setError("Could not copy the worker resume command."),
+            ok => ok
+              ? setNotice("Worker resume command copied. Run it on the worker’s host; it opens a separate terminal that is not connected to this run.")
+              : setError("Could not copy the worker resume command."),
           );
         }}><Copy size={14}/>Copy worker resume command</button>}
         {!isSettled(run) && run.automation?.held && <button className="btn btn-sm" disabled={off || !!run.automation.releasing} onClick={() => void resumeAutomation()}>Resume automation</button>}

@@ -75,3 +75,43 @@ it("reads the open decisions under the key the server sends, so Confirm answers 
     host.remove();
   }
 });
+
+it("shares unmerged work and model catalog on explicit refresh and clears them when disabled", async () => {
+  const models = [{ host_id: "h1", harness: "claude", model: "fable", efforts: [], permission_profiles: [] }];
+  const unmerged = [{ host_id: "h1", path: "/w", branch: "task/1", dirty: false, ahead: 1, active: false }];
+  vi.mocked(api).mockImplementation(async url => {
+    if (url === "/remotea/status") return { connected: true };
+    if (url === "/remotea/unmerged") return { items: unmerged };
+    if (url === "/remotea/model-catalog") return { models, legacy_hosts: ["h0"] };
+    return { items: [] };
+  });
+  let actions!: RemoteaActions;
+  let data!: RemoteaData;
+  function Probe() {
+    actions = useRemoteaActions();
+    data = useRemotea();
+    return null;
+  }
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<RemoteaProvider><Probe/></RemoteaProvider>));
+    await act(async () => actions.setEnabled(true));
+    expect(api).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      actions.refreshUnmerged();
+      actions.refreshModelCatalog();
+    });
+    expect(data.unmerged).toEqual(unmerged);
+    expect(data.modelCatalog).toEqual(models);
+    expect(data.legacyHosts).toEqual(["h0"]);
+    await act(async () => actions.setEnabled(false));
+    expect(data.unmerged).toEqual([]);
+    expect(data.modelCatalog).toBeNull();
+    expect(data.legacyHosts).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

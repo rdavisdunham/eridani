@@ -165,7 +165,7 @@ def eventful(record) -> bool:
 
 
 def request(record) -> dict:
-    from .memory_learning import EXTRACTION_MODEL
+    from .llm_gateway import EXTRACTION_MODEL
 
     ids = [e["id"] for e in record["existing_entries"]]
     schema = {"type": "object", "additionalProperties": False,
@@ -186,7 +186,7 @@ def request(record) -> dict:
 @feature("run_learnings")
 def ask(owner, body):
     from .agent_judge import cost
-    from .memory_learning import EXTRACTION_MODEL, extraction_request
+    from .llm_gateway import EXTRACTION_MODEL, extraction_request
 
     started = time.monotonic()
     try:

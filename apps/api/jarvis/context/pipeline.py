@@ -69,6 +69,10 @@ from .models import (
     ContextSource,
     ContextSourceRevision,
 )
+from .native import actions as action_pass
+from .native.extract import NativeExtractor
+from .native.prompts import meeting_block
+from .native.validate import Rejection
 from .schema import (
     EntityCandidate,
     EntityRef,
@@ -351,42 +355,45 @@ def _chunk_key(block: dict, candidates: list) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+class ResumableExtractor(NativeExtractor):
+    """The native extractor with per-chunk persistence across retries and continuations."""
+
+    def __init__(self, cached: dict, save: Callable[[int | str, dict], None], budget_usd: float | None = None):
+        super().__init__(budget_usd=budget_usd)
+        self._cached = cached
+        self._save = save
+
+    def _chunk(self, owner, run, ctx, meeting, candidates, spend, timeout):
+        key = _chunk_key(meeting_block(meeting, run.chunk), candidates)
+        saved = self._cached.get(str(run.chunk.seq))
+        if saved and saved.get("key") == key:
+            run.drafts = [_draft_load(d) for d in saved["drafts"]]
+            run.rejected = [Rejection(r["code"], r["statement"], r["detail"], tuple(r["segment_seqs"]))
+                            for r in saved["rejected"]]
+            run.cost = float(saved.get("cost", 0.0))
+            spend.spent += run.cost
+            return
+        super()._chunk(owner, run, ctx, meeting, candidates, spend, timeout)
+        self._save(run.chunk.seq, {"key": key, "cost": run.cost, "calls": run.calls,
+                                   "drafts": [_draft_dump(d) for d in run.drafts],
+                                   "rejected": [r.as_dict() for r in run.rejected]})
+
+    def _actions(self, owner, meeting, out, spend, timeout):  # saved beside the chunks, under "actions"
+        key = action_pass.cache_key(meeting)
+        saved = self._cached.get("actions")
+        if saved and saved.get("key") == key:
+            out.restore(saved, meeting)
+            spend.spent += out.cost
+            return
+        super()._actions(owner, meeting, out, spend, timeout)
+        self._save("actions", out.dump(key))
+
+
 def resumable_extractor(cached: dict, save: Callable[[int, dict], None], budget_usd: float | None = None):
     """The native extractor with per-chunk persistence: a chunk whose inputs (prompt version, lines, context and
     candidates) match a saved one is restored without model calls, and a chunk completed now is saved at once.
     Skipped and failed chunks are never saved, so a continuation retries exactly those."""
-    from .native import actions as action_pass
-    from .native.extract import NativeExtractor
-    from .native.prompts import meeting_block
-    from .native.validate import Rejection
-
-    class ResumableExtractor(NativeExtractor):
-        def _chunk(self, owner, run, ctx, meeting, candidates, spend, timeout):
-            key = _chunk_key(meeting_block(meeting, run.chunk), candidates)
-            saved = cached.get(str(run.chunk.seq))
-            if saved and saved.get("key") == key:
-                run.drafts = [_draft_load(d) for d in saved["drafts"]]
-                run.rejected = [Rejection(r["code"], r["statement"], r["detail"], tuple(r["segment_seqs"]))
-                                for r in saved["rejected"]]
-                run.cost = float(saved.get("cost", 0.0))
-                spend.spent += run.cost
-                return
-            super()._chunk(owner, run, ctx, meeting, candidates, spend, timeout)
-            save(run.chunk.seq, {"key": key, "cost": run.cost, "calls": run.calls,
-                                 "drafts": [_draft_dump(d) for d in run.drafts],
-                                 "rejected": [r.as_dict() for r in run.rejected]})
-
-        def _actions(self, owner, meeting, out, spend, timeout):  # saved beside the chunks, under "actions"
-            key = action_pass.cache_key(meeting)
-            saved = cached.get("actions")
-            if saved and saved.get("key") == key:
-                out.restore(saved, meeting)
-                spend.spent += out.cost
-                return
-            super()._actions(owner, meeting, out, spend, timeout)
-            save("actions", out.dump(key))
-
-    return ResumableExtractor(budget_usd=budget_usd)
+    return ResumableExtractor(cached, save, budget_usd=budget_usd)
 
 
 def _cached_chunks(db, owner: str, revision_id: str, reprocess: str | None = None) -> dict:

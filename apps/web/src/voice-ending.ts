@@ -14,7 +14,6 @@ function command(text: string) {
   return value;
 }
 export const isExplicitFarewell = (text: string) => explicit.has(command(text));
-export const isVoiceEnding = isExplicitFarewell;
 export function closingQuestion(text: string): ClosingQuestion | null {
   if (!text.trim().endsWith("?") || text.split("?").length !== 2) return null;
   return ({"anything else":"more", "anything else i can help you with":"more", "will that be all":"done", "will that be all for now":"done"} as const)[normalize(text) as "anything else"] ?? null;

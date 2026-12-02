@@ -5,8 +5,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import timedelta
 
+from fastapi import Request
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 
 from .auth import digest
 from .db import session_scope
@@ -102,6 +104,13 @@ def bind(credential_id):
         yield
     finally:
         principal.reset(token)
+
+
+async def external_identity(request: Request):
+    """FastAPI dependency that authenticates a Bearer bot key and binds it for the request."""
+    identity = await run_in_threadpool(authenticate, request)
+    with bind(identity):
+        yield identity
 
 
 def normalize(scopes):

@@ -15,10 +15,11 @@ type Descriptions={total:number;described:number;missing:{id:string;title:string
 type State={patterns:Rule[];reviews:Review[];understandings:Understanding[];preferences:Prefs;quality_gate:string;split?:Split;linear_examples?:number;descriptions?:Descriptions};
 export function RoutingReviewPanel(){
  const [state,setState]=useState<State|null>(null),[open,setOpen]=useState(false),[answer,setAnswer]=useState(""),[count,setCount]=useState(0),[more,setMore]=useState(false);const {run,busy,error,setError}=useStructureActions();
- const load=useCallback(()=>api<State>("/structure/routing/state").then(setState),[]);
- useEffect(()=>{void load().catch(e=>setError(e.message));},[load,setError]);
+ const fetchState=()=>api<State>("/structure/routing/state");
+ const load=useCallback(()=>fetchState().then(setState),[]);
+ useEffect(()=>{let live=true;void fetchState().then(s=>{if(live)setState(s);}).catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[setError]);
  const pending=Boolean(state?.reviews.some(r=>["queued","running"].includes(r.status))||state?.understandings.some(s=>s.status==="assessing"));
- useEffect(()=>{if(!pending)return;const timer=setInterval(()=>void load().catch(e=>setError(e.message)),5000);return()=>clearInterval(timer);},[pending,load,setError]);
+ useEffect(()=>{if(!pending)return;let live=true;const timer=setInterval(()=>void fetchState().then(s=>{if(live)setState(s);}).catch(e=>{if(live)setError(e.message);}),5000);return()=>{live=false;clearInterval(timer);};},[pending,setError]);
  const action=async(tool:string,args:unknown)=>{await run(tool,args);await load();};
  if(!state)return <p role="status">{error||"Loading organization learning…"}</p>;
  const prefs=state.preferences;
@@ -55,7 +56,7 @@ export function summaryTimes(text:string):string[]|null{
 }
 export function NotificationPreferences(){
  const [p,setP]=useState<Record<string,unknown>|null>(null);const {run,busy,error}=useStructureActions();
- useEffect(()=>{api<{preferences:Record<string,unknown>}>("/bootstrap").then(r=>setP(r.preferences)).catch(()=>{});},[]);
+ useEffect(()=>{let live=true;void api<{preferences:Record<string,unknown>}>("/bootstrap").then(r=>{if(live)setP(r.preferences);}).catch(()=>{});return()=>{live=false;};},[]);
  const save=async(change:Record<string,unknown>)=>{const result=await run<Record<string,unknown>>("settings.update",change);setP(result);};
  if(!p)return null;
  const toggle=(key:string)=><input type="checkbox" className="switch" role="switch" disabled={busy} checked={Boolean(p[key])} onChange={e=>void save({[key]:e.target.checked}).catch(()=>{})}/>;
@@ -89,7 +90,7 @@ export function SchedulingPreferences(){
  type Window={days:number[];start:string;end:string};
  const [prefs,setPrefs]=useState<{timezone:string;scheduling_windows:Record<string,Window[]>}|null>(null);
  const {run,busy,error}=useStructureActions();
- useEffect(()=>{void api<{preferences:typeof prefs}>("/bootstrap").then(d=>setPrefs(d.preferences));},[]);
+ useEffect(()=>{let live=true;void api<{preferences:typeof prefs}>("/bootstrap").then(d=>{if(live)setPrefs(d.preferences);}).catch(()=>{});return()=>{live=false;};},[]);
  const change=async(p:Record<string,unknown>)=>setPrefs(await run("settings.update",p));
  if(!prefs)return null;
  const days=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
@@ -107,7 +108,7 @@ export function SchedulingPreferences(){
 function RuleEditor({rule,onChanged}:{rule?:Rule;onChanged:()=>Promise<unknown>}){
  const [open,setOpen]=useState(false),[phrase,setPhrase]=useState(rule?.condition.phrase??""),[reason,setReason]=useState(rule?.reason??""),[home,setHome]=useState(rule?.assignment.parent_id??""),[type,setType]=useState(rule?.condition.type_id??"task"),[homes,setHomes]=useState<{id:string;title:string}[]>([]);
  const {run,busy,error,setError}=useStructureActions();
- useEffect(()=>{if(!open)return;void (async()=>{let offset:number|null=0;const all:{id:string;title:string}[]=[];while(offset!==null){const page:{items:{id:string;title:string}[];next_offset:number|null}=await api("/structure/records?limit=200&offset="+offset);all.push(...page.items);offset=page.next_offset;}setHomes(all);})().catch(e=>setError(e.message));},[open]);
+ useEffect(()=>{if(!open)return;let live=true;void (async()=>{let offset:number|null=0;const all:{id:string;title:string}[]=[];while(offset!==null&&live){const page:{items:{id:string;title:string}[];next_offset:number|null}=await api("/structure/records?limit=200&offset="+offset);all.push(...page.items);offset=page.next_offset;}if(live)setHomes(all);})().catch(e=>{if(live)setError(e.message);});return()=>{live=false;};},[open,setError]);
  if(!open)return <button className="btn btn-sm" onClick={()=>setOpen(true)}>{rule?"Edit rule":"Add a confirmed rule"}</button>;
  return <form onSubmit={e=>{e.preventDefault();void run(rule?"routing.change":"routing.create",{...(rule?{pattern_id:rule.id,expected_revision:rule.revision,action:"edit"}:{type_id:type}),phrase,parent_id:home||null,reason}).then(async()=>{await onChanged();setOpen(false);}).catch(()=>{});}}><label className="field">When the title includes<input aria-label="Rule phrase" required minLength={2} value={phrase} onChange={e=>setPhrase(e.target.value)}/></label>{!rule&&<label className="field">Applies to<select value={type} onChange={e=>setType(e.target.value)}><option value="task">Tasks</option><option value="note">Notes</option></select></label>}<label className="field">Main home<select aria-label="Rule home" value={home} onChange={e=>setHome(e.target.value)}><option value="">Unfiled</option>{homes.map(h=><option key={h.id} value={h.id}>{h.title}</option>)}</select></label><label className="field">Why this rule?<input aria-label="Rule explanation" required value={reason} onChange={e=>setReason(e.target.value)}/></label><p className="footnote">Confirming applies to future matches immediately. Existing assignments and other classification fields stay unchanged; conflicting rules abstain.</p>{error&&<p role="alert">{error}</p>}<button className="btn" disabled={busy}>Confirm rule</button><button className="btn" type="button" onClick={()=>setOpen(false)}>Cancel</button></form>;
 }

@@ -264,7 +264,7 @@ def user_message(facts):
 
 
 def request(facts):
-    from .memory_learning import EXTRACTION_MODEL
+    from .llm_gateway import EXTRACTION_MODEL
 
     return {
         "model": EXTRACTION_MODEL,
@@ -285,7 +285,7 @@ def model_ready():
 def ask(owner, facts):
     """One call on the `swarm_plan` route. Returns (ModelPlan, meta); raises NoPlan for anything unusable."""
     from .agent_judge import cost
-    from .memory_learning import profile_request
+    from .llm_gateway import profile_request
     from .model_map import estimate_tokens
 
     payload = request(facts)

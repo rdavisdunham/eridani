@@ -307,7 +307,7 @@ def cost(data, profile):
 
 @feature("setup")
 def ask(owner, body):
-    from .memory_learning import profile_request
+    from .llm_gateway import profile_request
     from .model_map import PROFILES, route
 
     profile = route(KIND).profile

@@ -5,6 +5,7 @@ import json
 import logging
 import time
 from datetime import timedelta
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import websockets
@@ -70,8 +71,8 @@ class LiveController(Controller):
         self.setup_notes = None  # set by connect() for the Set up with Dani conversation
         self.end_candidate_deadline = 0.0
         self.close_lock, self.delegation_lock = asyncio.Lock(), asyncio.Lock()
-        self.delegations, self.work = set(), set()
-        self.fragments, self.groups, self.history, self.backend_results = [], [], [], []
+        self.delegations, self.work, self._close_tasks = set(), set(), set()
+        self.groups, self.history, self.backend_results = [], [], []
         self.seen_events = set()
         self.input_revision = 0
         self.last_handled_revision = -1
@@ -118,8 +119,19 @@ class LiveController(Controller):
         # GPT-Live decides when to respond; Realtime's response.create is not a Live command.
         return False
 
-    async def connect(self, sdp):
-        settings = get_settings()
+    def _track_close_task(self, task):
+        self._close_tasks.add(task)
+
+        def _done(done):
+            self._close_tasks.discard(done)
+            if not done.cancelled():
+                exc = done.exception()
+                if exc is not None:
+                    logging.getLogger("jarvis.voice").warning("Live close failed (%s)", type(exc).__name__)
+
+        task.add_done_callback(_done)
+
+    def _load_connect_context(self):
         with session_scope() as db:
             conv = owned(db, Conversation, self.conversation_id, self.owner)
             from .access import actor
@@ -144,12 +156,82 @@ class LiveController(Controller):
                     }
                     for s in reversed(rows)
                 ]
+
+    def _close_budget(self, uncertain=False):
+        with session_scope() as db:
+            budget.close(db, self.owner, self.id, uncertain=uncertain)
+
+    def _clear_end_intent(self):
+        with session_scope() as db:
+            advisory(db, "voice-inbox:" + self.id)
+            inbox = db.get(VoiceInbox, self.id, populate_existing=True)
+            if inbox:
+                data = unseal(inbox.content_ciphertext)
+                data.pop("end_intent", None)
+                inbox.content_ciphertext = seal(data)
+
+    def _append_voice_delta(self, event_id, role, delta, start, end, end_context):
+        with session_scope() as db:
+            append_voice(db, self.id, event_id, role, delta, start, end, end_context=end_context)
+
+    def _load_memory_updates(self, fresh, query):
+        with session_scope() as db:
+            current = current_facts(db, self.owner, fresh) if fresh else []
+            people = [p for p in mentioned(db, self.owner, query) if p not in self.people_sent]
+        return current, people
+
+    def _mark_asked(self, question_id):
+        with session_scope() as db:
+            mark_asked(db, self.id, question_id)
+
+    def _reserve_review(self):
+        from .review_questions import reserve
+
+        with session_scope() as db:
+            return reserve(db, self.owner, self.device, self.conversation_id, "voice")
+
+    def _acknowledge_review(self, invitation_id, status):
+        from .review_questions import acknowledge
+
+        with session_scope() as db:
+            acknowledge(db, self.owner, self.device, invitation_id, status)
+
+    def _startup_preferred_name(self):
+        from .models import OwnerSettings, UserAccount
+
+        with session_scope() as db:
+            inbox = db.get(VoiceInbox, self.id)
+            account = self.account or (inbox.account_id if inbox else self.owner)
+            prefs = db.get(OwnerSettings, account)
+            profile = db.get(UserAccount, account)
+            name = (prefs.values or {}).get("preferred_name") if prefs else None
+            if not name and profile:
+                name = profile.name
+        return name
+
+    def _ensure_budget_room(self, outstanding):
+        with session_scope() as db:
+            budget.ensure_room(db, self.owner, self.id, (outstanding + 60) * LIVE_PRICE_PER_SECOND)
+
+    def _finalize_intake_on_close(self):
+        if self.unclaimed:
+            # Live explicitly delegated this speech; closing must not demote it.
+            self.claim()
+        with session_scope() as db:
+            inbox = db.get(VoiceInbox, self.id)
+            if inbox:
+                # Undelegated speech is recoverable as a draft; closing never guesses an action.
+                claim_voice(db, inbox, close=True)
+
+    async def connect(self, sdp):
+        settings = get_settings()
+        await asyncio.to_thread(self._load_connect_context)
         # A short stored "About you" summary (about_you.py), never generated here. Specific facts arrive later,
         # by what the owner says (refresh_memory_context); none are sent at start, so context_sent stays empty.
         from .about_you import for_voice
-        self.memory_context = for_voice(self.owner, self.preferences)
+        self.memory_context = await asyncio.to_thread(for_voice, self.owner, self.preferences)
         from .access import assert_current
-        assert_current(self.owner,self.device)
+        await asyncio.to_thread(assert_current, self.owner, self.device)
         session = {
             "model": self.model,
             "store": False,
@@ -182,8 +264,7 @@ class LiveController(Controller):
         if response.is_error:
             self.creation_rejected = True
             # Rejected creation did not start media; release its reservation.
-            with session_scope() as db:
-                budget.close(db, self.owner, self.id)
+            await asyncio.to_thread(self._close_budget, False)
             message = (
                 "GPT-Live is not enabled for this API project or key. Check its model access; text and task controls remain available."
                 if response.status_code in {401, 403, 404}
@@ -202,7 +283,7 @@ class LiveController(Controller):
             await self.close_late_creation()
             raise DomainError("INTEGRATION_UNAVAILABLE", "Voice start was cancelled. Please retry.", 409)
         self.started = time.monotonic()
-        self.record_seconds(15)  # WebRTC initialization credit, not an extra charge.
+        await asyncio.to_thread(self.record_seconds, 15)  # WebRTC initialization credit, not an extra charge.
         self.receiver = asyncio.create_task(self.run())
         self.timer = asyncio.create_task(self.watch())
         # Attach before letting the browser stream. session.started may need the SDP answer
@@ -225,15 +306,14 @@ class LiveController(Controller):
                     async for message in ws:
                         event=json.loads(message)
                         if event.get("type") in {"session.usage.updated", "session.closed"}:
-                            self.record_seconds(event.get("usage", {}).get("seconds", 0))
+                            await asyncio.to_thread(self.record_seconds, event.get("usage", {}).get("seconds", 0))
                         if event.get("type") == "session.closed":
                             uncertain=False
                             break
         except (TimeoutError, websockets.ConnectionClosed, OSError):
             pass
         finally:
-            with session_scope() as db:
-                budget.close(db, self.owner, self.id, uncertain=uncertain)
+            await asyncio.to_thread(self._close_budget, uncertain)
 
     async def run(self):
         try:
@@ -257,7 +337,7 @@ class LiveController(Controller):
         finally:
             self.attached.set()
             if not self.closed and not self.closing:
-                asyncio.create_task(self.close(uncertain=not self.finalized.is_set()))
+                self._track_close_task(asyncio.create_task(self.close(uncertain=not self.finalized.is_set())))
 
     async def event(self, event):
         event_id = event.get("event_id")
@@ -273,13 +353,7 @@ class LiveController(Controller):
         elif kind == "input_audio_buffer.speech_started":
             self.input_speaking = True
             self.end_candidate = None
-            with session_scope() as db:
-                advisory(db, "voice-inbox:" + self.id)
-                inbox = db.get(VoiceInbox, self.id, populate_existing=True)
-                if inbox:
-                    data = unseal(inbox.content_ciphertext)
-                    data.pop("end_intent", None)
-                    inbox.content_ciphertext = seal(data)
+            await asyncio.to_thread(self._clear_end_intent)
         elif kind == "input_audio_buffer.speech_stopped":
             self.input_speaking = False
         elif kind in {"session.input_transcript.delta", "session.output_transcript.delta"}:
@@ -297,24 +371,23 @@ class LiveController(Controller):
             else:
                 self.end_policy.assistant(delta)
                 end_context = None
-            with session_scope() as db:
-                append_voice(db, self.id, event_id or uid(), role, delta, start, end, end_context=end_context)
-            self.fragments.append({"role": role, "delta": delta, "start_ms": start, "end_ms": end})
-            self.fragments = self.fragments[-2000:]
+            await asyncio.to_thread(
+                self._append_voice_delta, event_id or uid(), role, delta, start, end, end_context
+            )
             group = next((g for g in reversed(self.groups) if g["role"] == role), None)
             if not group or group["saved"] or start - group["end"] > 2000 or len(group["content"]) > 3000:
                 if group:
-                    self.save_group(group)
+                    await asyncio.to_thread(self.save_group, group)
                 group = {"id": uid(), "role": role, "content": "", "start": start, "end": end, "saved": False}
                 self.groups.append(group)
                 # Retain bounded ephemeral context, including in private conversations.
                 if len(self.groups) > 40:
-                    self.save_group(self.groups.pop(0))
+                    await asyncio.to_thread(self.save_group, self.groups.pop(0))
             group["content"] += delta
             group["received_at"] = time.monotonic()
             group["end"] = max(group["end"], end)
             if role == "user":
-                self.release_review()
+                await asyncio.to_thread(self.release_review)
                 self.last_user_delta = time.monotonic()
                 self.input_revision += 1
                 if self.memory_task:
@@ -336,16 +409,16 @@ class LiveController(Controller):
                 self.work.add(task)
                 task.add_done_callback(self.work.discard)
         elif kind == "session.usage.updated":
-            self.record_seconds(event.get("usage", {}).get("seconds", 0))
+            await asyncio.to_thread(self.record_seconds, event.get("usage", {}).get("seconds", 0))
         elif kind == "session.closed":
-            self.record_seconds(event.get("usage", {}).get("seconds", 0))
+            await asyncio.to_thread(self.record_seconds, event.get("usage", {}).get("seconds", 0))
             self.final_reason = event.get("reason")
             self.finalized.set()
             self.state = "closed"
         elif kind == "error":
             context_id = event.get("client_event_id") or event.get("error", {}).get("event_id")
             if context_id == self.review_event and self.review_delivery:
-                self.release_review()
+                await asyncio.to_thread(self.release_review)
                 return
             if context_id in self.context_pending:
                 self.context_pending.pop(context_id)
@@ -425,7 +498,7 @@ class LiveController(Controller):
                     await asyncio.sleep(wait)
                     if self.closed or self.closing or revision != self.input_revision:
                         return
-            if len(self.context_pending) >= 4 or not self.memory_updates_enabled():
+            if len(self.context_pending) >= 4 or not await asyncio.to_thread(self.memory_updates_enabled):
                 return
             query = " ".join(g["content"] for g in self.groups if g["role"] == "user")[-500:]
             if len(query.strip()) < 12:
@@ -439,9 +512,7 @@ class LiveController(Controller):
             fresh = [f for f in facts if (f["id"], f["revision"]) not in self.context_sent]
             # The search awaited a provider; recheck that each fact and its source still exist and are current.
             # People the owner just named come along with the clients and projects they are linked to.
-            with session_scope() as db:
-                current = current_facts(db, self.owner, fresh) if fresh else []
-                people = [p for p in mentioned(db, self.owner, query) if p not in self.people_sent]
+            current, people = await asyncio.to_thread(self._load_memory_updates, fresh, query)
             self.context_stats["facts_dropped"] += len(fresh) - len(current)
             if not current and not people:
                 return
@@ -501,7 +572,7 @@ class LiveController(Controller):
         try:
             with span("voice_settle", self.id):
                 await self.settle()
-            accepted = self.claim()
+            accepted = await asyncio.to_thread(self.claim)
             if accepted:
                 mark("voice_claimed", accepted[0], voice_session_id=self.id)
             self.unclaimed.discard(delegation_id)
@@ -525,7 +596,7 @@ class LiveController(Controller):
             self.error = "This request could not be accepted. Check Activity or send it as text."
             self.unclaimed.discard(delegation_id)
 
-    async def report_work(self):
+    def _scan_work(self):
         from .agent_work import ACTIVE, public
         with session_scope() as db:
             advisory(db, "voice-inbox:" + self.id)
@@ -544,7 +615,7 @@ class LiveController(Controller):
                     self.end_candidate = None
             if not inbox:
                 self.pending_work = False
-                return
+                return [], [], None, None
             resumed_roots = select(AgentWork.parent_id).where(AgentWork.voice_session_id == self.id)
             roots = list(db.scalars(select(AgentWork).where(
                 AgentWork.owner_id == self.owner, AgentWork.account_id == inbox.account_id,
@@ -566,11 +637,11 @@ class LiveController(Controller):
                 (snapshot.get("clarification") or {}).get("id") in self.asked for _, snapshot in entries
             )
             if (now() - inbox.last_input_at).total_seconds() < 2.5:
-                return
+                return [], [], None, None
             notices, stamps, asking, busy = [], [], None, []
             for root, snapshot in entries:
                 if snapshot["status"] in busy_statuses:
-                    busy.append((root, snapshot, self.busy_since.setdefault(root.id, time.monotonic())))
+                    busy.append((SimpleNamespace(id=root.id, input_ciphertext=root.input_ciphertext), snapshot, self.busy_since.setdefault(root.id, time.monotonic())))
                     continue
                 # Content, not root.revision: touch_root/continuation bumps must not re-announce.
                 stamp = (root.id, snapshot["status"], snapshot.get("message", ""),
@@ -609,11 +680,15 @@ class LiveController(Controller):
                     if a["command_id"] not in self.receipts)
                 if notices:
                     break
-            if not notices:
-                # Results always win; progress waits while the owner talks or answers a backend question.
-                if not self.pending_question and not self.input_speaking:
-                    await self.report_progress(busy)
-                return
+            return notices, stamps, asking, busy
+
+    async def report_work(self):
+        notices, stamps, asking, busy = await asyncio.to_thread(self._scan_work)
+        if not notices:
+            # Results always win; progress waits while the owner talks or answers a backend question.
+            if busy is not None and not self.pending_question and not self.input_speaking:
+                await self.report_progress(busy)
+            return
         # Live append is bounded to 500 tokens; UTF-8 bytes are a conservative bound.
         content = ("Verified background results: " + " ".join(notices)).encode()[:420].decode("utf-8", errors="ignore")
         # One spoken channel: a backend question is conveyed once, here, and owns the reply.
@@ -627,8 +702,7 @@ class LiveController(Controller):
         if asking:
             self.asked.add(asking["id"])
             self.pending_question = True
-            with session_scope() as db:
-                mark_asked(db, self.id, asking["id"])
+            await asyncio.to_thread(self._mark_asked, asking["id"])
 
     async def report_progress(self, busy):
         """At most one spoken progress note per tick, for (root, public snapshot, busy since) of running work.
@@ -710,9 +784,7 @@ class LiveController(Controller):
         last=max(g.get("received_at",time.monotonic()) for g in self.groups)
         if time.monotonic()-last<8 or time.monotonic()-self.review_checked<30:return
         self.review_checked=time.monotonic()
-        from .review_questions import reserve,acknowledge
-        with session_scope() as db:
-            invitation=reserve(db,self.owner,self.device,self.conversation_id,"voice")
+        invitation=await asyncio.to_thread(self._reserve_review)
         if not invitation:return
         self.review_delivery=invitation["id"]
         self.review_offered=True
@@ -721,10 +793,9 @@ class LiveController(Controller):
             await self.send({"type":"session.commentary.append","event_id":self.review_event,"delegation_id":None,
                 "content":"Optional review invitation, not a task result: "+invitation["message"]+
                 " You may ask if the user wants to review it. If they agree, generate <|SpawnThinking|> to open the personal Questions review; the backend should load review tools and ask the full question before resolving anything. Do not treat unrelated speech as an answer."})
-            with session_scope() as db:
-                acknowledge(db,self.owner,self.device,invitation["id"],"forwarded")
+            await asyncio.to_thread(self._acknowledge_review,invitation["id"],"forwarded")
         except Exception:
-            self.release_review()
+            await asyncio.to_thread(self.release_review)
             raise
 
     async def startup_control(self, attempt, epoch, state):
@@ -754,15 +825,7 @@ class LiveController(Controller):
         current["sent"] = True
         self.startup_pending = False
         # Read the authenticated account's own profile, never a workspace/owner default.
-        from .models import OwnerSettings, UserAccount
-        with session_scope() as db:
-            inbox = db.get(VoiceInbox, self.id)
-            account = self.account or (inbox.account_id if inbox else self.owner)
-            prefs = db.get(OwnerSettings, account)
-            profile = db.get(UserAccount, account)
-            name = (prefs.values or {}).get("preferred_name") if prefs else None
-            if not name and profile:
-                name = profile.name
+        name = await asyncio.to_thread(self._startup_preferred_name)
         name = name.strip()[:80] if isinstance(name, str) else ""
         if name == "New member":
             name = ""
@@ -800,7 +863,7 @@ class LiveController(Controller):
         return True
 
     async def interrupt(self):
-        self.release_review()
+        await asyncio.to_thread(self.release_review)
         self.error = None
         await self.send(
             {
@@ -816,7 +879,7 @@ class LiveController(Controller):
             await asyncio.sleep(1)
             from .access import assert_current
             try:
-                assert_current(self.owner,self.device)
+                await asyncio.to_thread(assert_current, self.owner, self.device)
             except DomainError as exc:
                 self.error=exc.message
                 await self.close()
@@ -830,17 +893,16 @@ class LiveController(Controller):
             if self.end_requested:
                 await self.close()
                 return
-            for group in self.groups:
+            for group in list(self.groups):
                 if not group["saved"] and time.monotonic() - group.get("received_at", time.monotonic()) > 3:
-                    self.save_group(group)
+                    await asyncio.to_thread(self.save_group, group)
             if time.monotonic() - self.client_seen > 30:
                 await self.close()
                 return
             try:
                 # Include unreported elapsed media plus enough headroom to close gracefully.
                 outstanding = max(0, time.monotonic() - self.started - self.seconds)
-                with session_scope() as db:
-                    budget.ensure_room(db, self.owner, self.id, (outstanding + 60) * LIVE_PRICE_PER_SECOND)
+                await asyncio.to_thread(self._ensure_budget_room, outstanding)
             except DomainError as exc:
                 self.error = exc.message
                 await self.close()
@@ -851,16 +913,9 @@ class LiveController(Controller):
             if self.closed:
                 return
             self.closing = True
-            self.release_review()
+            await asyncio.to_thread(self.release_review)
             try:
-                if self.unclaimed:
-                    # Live explicitly delegated this speech; closing must not demote it.
-                    self.claim()
-                with session_scope() as db:
-                    inbox = db.get(VoiceInbox, self.id)
-                    if inbox:
-                        # Undelegated speech is recoverable as a draft; closing never guesses an action.
-                        claim_voice(db, inbox, close=True)
+                await asyncio.to_thread(self._finalize_intake_on_close)
             except DomainError as exc:
                 logging.getLogger("jarvis.voice").warning("Final intake unavailable (%s)", exc.code)
             pending = [
@@ -882,18 +937,15 @@ class LiveController(Controller):
                 except (TimeoutError, websockets.ConnectionClosed):
                     uncertain = True
             # Stop new tools, but let an in-flight domain transaction finish and retain its receipt.
-            for group in self.groups:
-                self.save_group(group)
+            for group in list(self.groups):
+                await asyncio.to_thread(self.save_group, group)
             self.closed, self.state = True, "closed"
             if self.ws:
                 await self.ws.close()
-            with session_scope() as db:
-                budget.close(
-                    db,
-                    self.owner,
-                    self.id,
-                    uncertain=not self.creation_rejected
-                    and (self.session_created or self.creation_attempted)
-                    and (uncertain or not self.finalized.is_set()),
-                )
+            await asyncio.to_thread(
+                self._close_budget,
+                not self.creation_rejected
+                and (self.session_created or self.creation_attempted)
+                and (uncertain or not self.finalized.is_set()),
+            )
             asyncio.get_running_loop().call_later(60, lambda: controllers.pop(self.id, None))

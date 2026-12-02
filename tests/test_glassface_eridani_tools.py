@@ -27,7 +27,7 @@ def _fake_db_scope(monkeypatch, db_obj):
 
 
 def test_eridani_today_aggregates_tasks_boxes_calendar_and_needs_you(monkeypatch):
-    today_date = date.today()
+    today_date = datetime.now(et.zone("America/Chicago")).date()
     t_overdue = SimpleNamespace(
         id="t-over",
         title="Pay electric bill",
@@ -285,8 +285,9 @@ def test_eridani_control_run_pause_resume_and_confirmed_stop_approve(monkeypatch
     stop_go = asyncio.run(sess.invoke("eridani_control_run", {"action": "stop", "target": "run-999", "confirmed": True}))
     assert stop_go["ok"] is True
     assert calls[-1] == ("stop", "run-999", "interrupt", "glass_voice")
+    assert sess.pop_resolved_run_ids() == ["run-999"]
 
-    # Approve requires confirmation
+    # Approve requires confirmation (preview does not emit resolved run id)
     ap_prev = asyncio.run(sess.invoke("eridani_control_run", {"action": "approve", "confirmed": False}))
     assert ap_prev["ok"] is True and "CONFIRMATION REQUIRED" in ap_prev["result"]
     assert sess.pop_resolved_run_ids() == []

@@ -10,7 +10,7 @@ try{
  const zone=(await request("/bootstrap")).preferences.timezone;const today=new Intl.DateTimeFormat("en-CA",{timeZone:zone}).format(new Date());
  const rev=(await request("/structure")).revision;
  const project=await cmd("record.create",{type_id:"project",title:"Launch acceptance",schema_revision:rev});
- await cmd("task.create",{title:"Ship launch notes",parent_task_id:project.task_id,due_date:today});
+ await cmd("task.create",{title:"Ship launch notes",parent_task_id:project.task_id,due_date:today,priority:3});
  await cmd("task.create",{title:"Plan the retro",parent_task_id:project.task_id});
  // Pin the project from its header in Organize; the header then offers to unpin it.
  await ui("ui_records",{layout:"browse",parent_id:project.id});

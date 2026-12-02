@@ -1296,3 +1296,316 @@ def test_bridge_gpt_cancelled_delegation_uses_unsolicited_commentary():
         assert "Opened Terminals." in commentaries[0]["content"]
 
     asyncio.run(run())
+
+
+def test_format_run_event_and_eridani_only_triage_fast_path():
+    # Invalid inputs rejected cleanly
+    assert gv._format_run_event({"run_id": "", "kind": "run_question"}) is None
+    assert gv._format_run_event({"run_id": "run-1", "kind": "unknown"}) is None
+
+    # Valid run events include quoted data and eridani_control_run guidance
+    q_res = gv._format_run_event(
+        {
+            "run_id": "run-q1",
+            "label": "Refactor AEC",
+            "kind": "run_question",
+            "question": "Keep 256 taps?",
+            "remaining": 2,
+        }
+    )
+    assert q_res is not None
+    q_text, q_meta = q_res
+    assert q_meta == {"run_id": "run-q1", "run_label": "Refactor AEC"}
+    assert "[ERIDANI RUN ALERT" in q_text
+    assert "Keep 256 taps?" in q_text
+    assert "2 more waiting" in q_text
+    assert "eridani_control_run" in q_text
+    assert "NEVER send_terminal_message" in q_text
+
+    # Triage fast-path works when only eridani_tools is enabled (e.g. DavisPC offline)
+    assert gv.parse_glass_tool_fast("skip for now", local_tools=True, remotea_tools=False, eridani_tools=True) == (
+        "triage_terminal",
+        {"action": "skip"},
+    )
+    assert gv.parse_glass_tool_fast("next run", local_tools=True, remotea_tools=False, eridani_tools=True) == (
+        "triage_terminal",
+        {"action": "next"},
+    )
+    assert gv.parse_glass_tool_fast("what's waiting", local_tools=True, remotea_tools=False, eridani_tools=True) == (
+        "triage_terminal",
+        {"action": "queue"},
+    )
+    # "tell the eridani run to ..." does NOT hijack into Remotea send_terminal_message
+    assert (
+        gv.parse_glass_tool_fast(
+            "tell the eridani run to keep going",
+            local_tools=True,
+            remotea_tools=True,
+            eridani_tools=True,
+        )
+        is None
+    )
+    # Gemini setup includes triage_terminal when eridani_tools=True even if remotea_tools=False
+    setup = gv._gemini_setup_payload(
+        "gemini-3.8-live",
+        None,
+        local_tools=True,
+        remotea_tools=False,
+        eridani_tools=True,
+    )
+    names = {d["name"] for d in setup["setup"]["tools"][0]["functionDeclarations"]}
+    assert "triage_terminal" in names
+    assert "eridani_control_run" in names
+
+
+def test_bridge_gemini_proactive_eridani_run_event_roundtrip_and_resolution():
+    async def run():
+        provider = FakeProviderWS([{"setupComplete": {}}])
+
+        @asynccontextmanager
+        async def fake_connect(_url, **_kw):
+            yield provider
+
+        class FakeEridaniSession:
+            def __init__(self):
+                self.baselined = False
+                self.noted = []
+                self._emitted = False
+                self._resolved = []
+
+            async def baseline_runs(self):
+                self.baselined = True
+
+            async def poll_run_events(self):
+                if not self._emitted:
+                    self._emitted = True
+                    return [
+                        {
+                            "event_id": "run:run-77:q:q1",
+                            "run_id": "run-77",
+                            "label": "Layer 5b",
+                            "kind": "run_question",
+                            "question": "Merge now?",
+                            "summary": "Waiting on answer.",
+                        }
+                    ]
+                return []
+
+            def note_alert_run(self, run_id: str):
+                self.noted.append(run_id)
+
+            async def invoke(self, name: str, args: dict):
+                assert name == "eridani_control_run"
+                assert args["action"] == "answer"
+                self._resolved.append("run-77")
+                return {"ok": True, "result": "Answered open question on Eridani run 'Layer 5b'."}
+
+            def pop_resolved_run_ids(self):
+                out = list(self._resolved)
+                self._resolved.clear()
+                return out
+
+        fake_sess = FakeEridaniSession()
+        peer = FakeGlassPeer([])
+        usage = live.Usage()
+
+        async def recheck():
+            return None
+
+        task = asyncio.create_task(
+            gv.bridge_gemini(
+                peer,
+                "gemini-3.8-live",
+                "test-gemini-key",
+                usage,
+                recheck,
+                300,
+                identity="bot-1",
+                tools=["local", "eridani"],
+                eridani_session=fake_sess,
+                eridani_poll_interval=0.01,
+                connector=fake_connect,
+            )
+        )
+
+        # 1. Wait for server poll -> eridani_event pushed down to Glass
+        pushed = None
+        for _ in range(100):
+            pushed = next((m for m in peer.sent_json if m.get("type") == "eridani_event"), None)
+            if pushed is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert fake_sess.baselined is True
+        assert pushed is not None
+        assert pushed["run_id"] == "run-77"
+        assert pushed["kind"] == "run_question"
+
+        # 2. Glass orchestrator waits for quiet window and fires run_event back to Eridani
+        await peer.incoming.put(
+            {
+                "type": "websocket.receive",
+                "text": json.dumps({**pushed, "type": "run_event", "remaining": 1}),
+            }
+        )
+        injected = None
+        for _ in range(100):
+            injected = next((m for m in provider.sent if "clientContent" in m), None)
+            if injected is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert injected is not None
+        alert_txt = injected["clientContent"]["turns"][0]["parts"][0]["text"]
+        assert "[ERIDANI RUN ALERT" in alert_txt
+        assert "Merge now?" in alert_txt
+        assert "1 more waiting" in alert_txt
+        assert fake_sess.noted == ["run-77"]
+
+        # 3. Gemini answers via eridani_control_run -> server notifies Glass with run_resolved
+        await provider.events.put(
+            {
+                "toolCall": {
+                    "functionCalls": [
+                        {
+                            "id": "fc-ans-1",
+                            "name": "eridani_control_run",
+                            "args": {"action": "answer", "target": "run-77", "text": "Yes"},
+                        }
+                    ]
+                }
+            }
+        )
+        resolved = None
+        for _ in range(100):
+            resolved = next((m for m in peer.sent_json if m.get("type") == "run_resolved"), None)
+            if resolved is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert resolved == {"type": "run_resolved", "run_id": "run-77"}
+
+        await peer.incoming.put({"type": "websocket.receive", "text": json.dumps({"type": "stop"})})
+        await task
+
+    asyncio.run(run())
+
+
+def test_bridge_gpt_proactive_eridani_run_event_updates_screen_and_resolves():
+    async def run():
+        provider = FakeProviderWS([{"type": "session.started"}])
+
+        @asynccontextmanager
+        async def fake_connect(_url, **_kw):
+            yield provider
+
+        class FakeEridaniSession:
+            def __init__(self):
+                self.noted = []
+                self._emitted = False
+                self._resolved = []
+
+            async def baseline_runs(self):
+                return None
+
+            async def poll_run_events(self):
+                if not self._emitted:
+                    self._emitted = True
+                    return [
+                        {
+                            "event_id": "run:run-88:plan_approval:1:2",
+                            "run_id": "run-88",
+                            "label": "AEC Barge-In",
+                            "kind": "run_plan_review",
+                            "question": "The plan is ready for approval.",
+                            "summary": "256-tap NLMS AEC",
+                        }
+                    ]
+                return []
+
+            def note_alert_run(self, run_id: str):
+                self.noted.append(run_id)
+
+            async def invoke(self, name: str, args: dict):
+                self._resolved.append("run-88")
+                return {"ok": True, "result": "Approved plan for Eridani run 'AEC Barge-In'."}
+
+            def pop_resolved_run_ids(self):
+                out = list(self._resolved)
+                self._resolved.clear()
+                return out
+
+        seen_screens = []
+
+        def fake_resolver(_id, _words, screen):
+            seen_screens.append(dict(screen or {}))
+            return [("eridani_control_run", {"action": "plan_approve", "target": "it", "confirmed": True})]
+
+        fake_sess = FakeEridaniSession()
+        peer = FakeGlassPeer([])
+        usage = live.Usage()
+
+        async def recheck():
+            return None
+
+        task = asyncio.create_task(
+            gv.bridge_gpt(
+                peer,
+                "gpt-live-1",
+                "test-openai-key",
+                usage,
+                recheck,
+                300,
+                identity="bot-1",
+                tools=["local", "eridani"],
+                screen={"screen": "dani", "alert_terminal_id": "old-term"},
+                tool_resolver=fake_resolver,
+                eridani_session=fake_sess,
+                eridani_poll_interval=0.01,
+                connector=fake_connect,
+            )
+        )
+
+        # Wait for eridani_event pushed to Glass
+        pushed = None
+        for _ in range(100):
+            pushed = next((m for m in peer.sent_json if m.get("type") == "eridani_event"), None)
+            if pushed is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert pushed is not None and pushed["run_id"] == "run-88"
+
+        # Glass fires run_event when quiet -> GPT receives unsolicited commentary
+        await peer.incoming.put(
+            {"type": "websocket.receive", "text": json.dumps({**pushed, "type": "run_event", "remaining": 0})}
+        )
+        comm = None
+        for _ in range(100):
+            comm = next(
+                (m for m in provider.sent if m.get("type") == "session.commentary.append" and m.get("delegation_id") is None),
+                None,
+            )
+            if comm is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert comm is not None
+        assert "[ERIDANI RUN ALERT" in comm["content"]
+        assert "AEC Barge-In" in comm["content"]
+        assert fake_sess.noted == ["run-88"]
+
+        # Follow-up delegation sees alert_run_id on screen (and old alert_terminal_id cleared)
+        await provider.events.put({"type": "session.input_transcript.delta", "delta": "Approve the plan"})
+        await provider.events.put(
+            {"type": "session.delegation.created", "delegation": {"id": "del-run-1", "target": "client"}}
+        )
+        resolved = None
+        for _ in range(120):
+            resolved = next((m for m in peer.sent_json if m.get("type") == "run_resolved"), None)
+            if resolved is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert resolved == {"type": "run_resolved", "run_id": "run-88"}
+        assert seen_screens and seen_screens[0].get("alert_run_id") == "run-88"
+        assert "alert_terminal_id" not in seen_screens[0]
+
+        await peer.incoming.put({"type": "websocket.receive", "text": json.dumps({"type": "stop"})})
+        await task
+
+    asyncio.run(run())

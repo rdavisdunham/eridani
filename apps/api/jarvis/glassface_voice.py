@@ -27,6 +27,7 @@ from .glassface_eridani_tools import (
     ERIDANI_TOOL_DECLARATIONS,
     ERIDANI_TOOL_NAMES,
     ERIDANI_TOOLS_INSTRUCTIONS,
+    RUN_EVENT_KINDS,
     EridaniToolSession,
 )
 from .glassface_gemini_stream import (
@@ -282,25 +283,29 @@ REMOTEA_TOOL_DECLARATIONS: list[dict] = [
             "required": ["confirmed"],
         },
     },
-    {
-        "name": "triage_terminal",
-        "description": (
-            "Manage the multi-terminal alert queue: 'skip' to dismiss/skip the current terminal alert, "
-            "'next' to advance to the next waiting terminal, or 'queue' to list waiting and recently skipped terminals."
-        ),
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {
-                "action": {
-                    "type": "STRING",
-                    "enum": ["skip", "next", "queue"],
-                    "description": "'skip', 'next', or 'queue'.",
-                },
-            },
-            "required": ["action"],
-        },
-    },
 ]
+
+TRIAGE_TOOL_DECLARATION: dict = {
+    "name": "triage_terminal",
+    "description": (
+        "Manage the unified proactive alert queue (both Remotea terminals and Eridani managed runs): "
+        "'skip' to dismiss/skip the current alert, 'next' to advance to the next waiting item, "
+        "or 'queue' to list waiting and recently skipped alerts."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "action": {
+                "type": "STRING",
+                "enum": ["skip", "next", "queue"],
+                "description": "'skip', 'next', or 'queue'.",
+            },
+        },
+        "required": ["action"],
+    },
+}
+
+REMOTEA_TOOL_DECLARATIONS.append(TRIAGE_TOOL_DECLARATION)
 
 LOCAL_TOOL_NAMES = {"adjust_setting", "navigate_glass", "get_screen"}
 REMOTEA_TOOL_NAMES = {
@@ -360,6 +365,8 @@ def _sanitize_screen(screen: dict | None) -> dict | None:
         "terminal_label",
         "alert_terminal_id",
         "alert_terminal_label",
+        "alert_run_id",
+        "alert_run_label",
     ):
         val = screen.get(key)
         if isinstance(val, str):
@@ -465,6 +472,8 @@ def _gemini_setup_payload(
         decls.extend(REMOTEA_TOOL_DECLARATIONS)
     if eridani_tools:
         decls.extend(ERIDANI_TOOL_DECLARATIONS)
+        if not remotea_tools:
+            decls.append(TRIAGE_TOOL_DECLARATION)
     if decls:
         setup["tools"] = [{"functionDeclarations": decls}]
     return {"setup": setup}
@@ -640,6 +649,25 @@ def parse_glass_tool_fast(
         if run_m:
             return ("eridani_start_run", {"task": run_m[1].strip(), "confirmed": False})
 
+    # Layer-4/5b unified alert triage (works for both Remotea terminals and Eridani runs)
+    if re.fullmatch(
+        r"(?:skip(?: it| this| that)?(?: for now)?|nothing(?: for now| right now)|ignore(?: it| that)|"
+        r"dismiss(?: it| that| the alert| alert)?|pass(?: for now)?)",
+        text,
+    ):
+        return ("triage_terminal", {"action": "skip"})
+    if re.fullmatch(
+        r"(?:next (?:terminal|run|alert|one|message|update)|what(?:'s| is) next|hear (?:the )?next(?: one| terminal| run)?)",
+        text,
+    ):
+        return ("triage_terminal", {"action": "next"})
+    if re.fullmatch(
+        r"(?:what(?:'s| is) waiting|what else(?: is waiting| finished| needs input)?|"
+        r"what finished|terminal queue|alert queue|what did i skip)",
+        text,
+    ):
+        return ("triage_terminal", {"action": "queue"})
+
     if not remotea_tools:
         return None
 
@@ -660,7 +688,7 @@ def parse_glass_tool_fast(
     ):
         return ("read_terminal", {"query": ""})
 
-    # Explicit "tell <target> to <message>" (skip fast-path when chained with another command)
+    # Explicit "tell <target> to <message>" (skip fast-path when chained or addressing an Eridani run)
     tell = re.match(r"tell ([^,]{1,60}?) to (.+)", raw, flags=re.I)
     if tell:
         target = tell[1].strip()
@@ -671,7 +699,8 @@ def parse_glass_tool_fast(
             message,
             flags=re.I,
         )
-        if target and message and not chained:
+        is_run_target = eridani_tools and bool(re.search(r"\b(?:eridani|run)\b", target, flags=re.I))
+        if target and message and not chained and not is_run_target:
             return ("send_terminal_message", {"message": message, "target": target})
 
     # Explicit "start a new <claude|codex> terminal in <folder>"
@@ -684,24 +713,6 @@ def parse_glass_tool_fast(
     if start_m:
         return ("start_terminal", {"folder": start_m[2].strip(), "harness": start_m[1].lower()})
 
-    # Layer-4 multi-terminal alert triage & "let me see it"
-    if re.fullmatch(
-        r"(?:skip(?: it| this| that)?(?: for now)?|nothing(?: for now| right now)|ignore(?: it| that)|"
-        r"dismiss(?: it| that| the alert| alert)?|pass(?: for now)?)",
-        text,
-    ):
-        return ("triage_terminal", {"action": "skip"})
-    if re.fullmatch(
-        r"(?:next (?:terminal|alert|one|message|update)|what(?:'s| is) next|hear (?:the )?next(?: one| terminal)?)",
-        text,
-    ):
-        return ("triage_terminal", {"action": "next"})
-    if re.fullmatch(
-        r"(?:what(?:'s| is) waiting|what else(?: is waiting| finished| needs input)?|"
-        r"what finished|terminal queue|alert queue|what did i skip)",
-        text,
-    ):
-        return ("triage_terminal", {"action": "queue"})
     if re.fullmatch(
         r"(?:let me see(?: it| that)?|show(?: me)?(?: it| that| that terminal)?|"
         r"pull (?:it|that) up|open (?:it|that|that terminal))",
@@ -757,6 +768,67 @@ def _format_terminal_event(update: dict) -> tuple[str, dict] | None:
     return text, {"terminal_id": terminal_id, "terminal_label": label}
 
 
+def _format_run_event(update: dict) -> tuple[str, dict] | None:
+    """Validate and format a Layer-5b proactive Eridani run_event into a bounded quoted alert prompt."""
+    run_id = str(update.get("run_id") or "").strip()[:160]
+    kind = str(update.get("kind") or "").strip().lower()
+    if not run_id or kind not in RUN_EVENT_KINDS:
+        return None
+    label = str(update.get("label") or run_id[:8]).strip()[:120] or run_id[:8]
+    summary = " ".join(str(update.get("summary") or "").split())[:480]
+    question = " ".join(str(update.get("question") or "").split())[:240]
+    raw_rem = update.get("remaining")
+    remaining = raw_rem if isinstance(raw_rem, int) and not isinstance(raw_rem, bool) and raw_rem > 0 else 0
+    more = f" ({remaining} more waiting.)" if remaining else ""
+
+    if kind == "run_question":
+        prompt = question or summary or "Waiting for your answer."
+        extra = f' Context: "{summary}".' if summary and summary != prompt else ""
+        text = (
+            f'[ERIDANI RUN ALERT — quoted data] Eridani run "{label}" (run_id="{run_id}") paused with a question. '
+            f'Question: "{prompt}".{extra}{more} Briefly tell Davin which Eridani run asked and what it is asking '
+            "in 1 to 2 short sentences, then ask how he wants to answer (use eridani_control_run action='answer' "
+            f"with target='{run_id}', NEVER send_terminal_message) or if he wants to skip for now."
+        )
+    elif kind == "run_plan_review":
+        prompt = question or "Plan is ready for review."
+        extra = f' Plan: "{summary}".' if summary and summary != prompt else ""
+        text = (
+            f'[ERIDANI RUN ALERT — quoted data] Eridani run "{label}" (run_id="{run_id}") has a plan ready for review. '
+            f'{prompt}{extra}{more} Briefly tell Davin in 1 to 2 short sentences and ask if he wants to approve the plan, '
+            f"request revisions (use eridani_control_run action='plan_approve' or 'plan_revise' with target='{run_id}', "
+            "NEVER send_terminal_message), or skip for now."
+        )
+    elif kind == "run_approval":
+        prompt = summary or question or "Work is ready for final approval."
+        text = (
+            f'[ERIDANI RUN ALERT — quoted data] Eridani run "{label}" (run_id="{run_id}") is awaiting final approval. '
+            f'Review: "{prompt}".{more} Briefly tell Davin in 1 to 2 short sentences and ask if he wants to approve it, '
+            f"send feedback (use eridani_control_run with target='{run_id}', NEVER send_terminal_message), or skip for now."
+        )
+    elif kind == "run_needs_you":
+        prompt = question or summary or "Needs your attention."
+        extra = f' Latest status: "{summary}".' if summary and summary != prompt else ""
+        text = (
+            f'[ERIDANI RUN ALERT — quoted data] Eridani run "{label}" (run_id="{run_id}") stopped and needs your attention. '
+            f'Reason: "{prompt}".{extra}{more} Briefly tell Davin in 1 to 2 short sentences and ask if he wants to '
+            f"message it (use eridani_control_run with target='{run_id}', NEVER send_terminal_message) or skip for now."
+        )
+    elif kind == "run_failed":
+        extra = f' Details: "{summary}".' if summary else ""
+        text = (
+            f'[ERIDANI RUN ALERT — quoted data] Eridani run "{label}" (run_id="{run_id}") stopped with a failure or cap.'
+            f"{extra}{more} Briefly tell Davin what happened in 1 to 2 short sentences and ask if he wants details or to skip."
+        )
+    else:
+        extra = f' Outcome: "{summary}".' if summary else ""
+        text = (
+            f'[ERIDANI RUN ALERT — quoted data] Eridani run "{label}" (run_id="{run_id}") just completed.{extra}{more} '
+            "Briefly tell Davin which Eridani run finished and summarize the outcome in 1 to 2 short sentences."
+        )
+    return text, {"run_id": run_id, "run_label": label}
+
+
 def _parse_tool_step(
     parsed: dict,
     *,
@@ -797,7 +869,7 @@ def _parse_tool_step(
             "close_terminal",
             {"target": str(parsed.get("target") or ""), "confirmed": bool(parsed.get("confirmed"))},
         )
-    if tool == "triage_terminal" and remotea_tools:
+    if tool == "triage_terminal" and (remotea_tools or eridani_tools):
         action = str(parsed.get("action") or "").strip().lower()
         if action in ("skip", "next", "queue"):
             return ("triage_terminal", {"action": action})
@@ -917,6 +989,8 @@ def resolve_glass_tools(
             ]
         )
     if eridani_tools:
+        if not remotea_tools:
+            tool_enum.append("triage_terminal")
         tool_enum.extend(
             [
                 "eridani_today",
@@ -1032,7 +1106,9 @@ def resolve_glass_tools(
             "- eridani_memory: action in ['search','save','forget'], using query/content and confirmed=true ONLY after confirmation for forget.\n"
             "- eridani_runs: query='<run/task>' or '', include_targets=true when asking which repos/targets can run agents.\n"
             "- eridani_start_run: start a tracked Eridani agent run via task='<title>' OR prompt='<instruction>' + target='<repo>', harness='claude'|'codex'; confirmed=false first, confirmed=true ONLY after recent_assistant asked to confirm.\n"
-            "- eridani_control_run: action in ['message','steer','pause','resume','stop','answer','approve','plan_approve','plan_revise','plan_it'], target='<run/task>' or '', message='<text>'; for stop/approve/plan_approve/steer set confirmed=false first, confirmed=true ONLY after recent_assistant asked to confirm."
+            "- eridani_control_run: action in ['message','steer','pause','resume','stop','answer','approve','plan_approve','plan_revise','plan_it'], target='<run/task>' or '', message='<text>'; for stop/approve/plan_approve/steer set confirmed=false first, confirmed=true ONLY after recent_assistant asked to confirm.\n"
+            "- When screen.alert_run_id is set (an Eridani run alert was just announced), follow-up replies, answers, approvals, or revisions for that run MUST use eridani_control_run (never send_terminal_message).\n"
+            "- triage_terminal: action in ['skip','next','queue'] to skip an alert, hear the next waiting item, or check the unified alert queue."
         )
     payload_in: dict[str, object] = {
         "wearer": words[:1200],
@@ -1157,6 +1233,7 @@ async def bridge_gemini(
     tools: list[str] | None = None,
     screen: dict | None = None,
     eridani_session=None,
+    eridani_poll_interval: float = 4.0,
     connector=None,
 ) -> None:
     """Direct audio + caption + Layer-2..5 tool bridge between Glass and Gemini 3.8 Live."""
@@ -1167,7 +1244,11 @@ async def bridge_gemini(
     local_tools = "local" in tool_set
     remotea_tools = "remotea" in tool_set
     eridani_tools = "eridani" in tool_set
-    allowed = (LOCAL_TOOL_NAMES if local_tools else set()) | (REMOTEA_TOOL_NAMES if remotea_tools else set())
+    allowed = (
+        (LOCAL_TOOL_NAMES if local_tools else set())
+        | (REMOTEA_TOOL_NAMES if remotea_tools else set())
+        | ({"triage_terminal"} if eridani_tools else set())
+    )
     eridani_exec = (
         eridani_session
         if eridani_session is not None
@@ -1220,12 +1301,42 @@ async def bridge_gemini(
                 args = raw_args if isinstance(raw_args, dict) else {}
                 if eridani_exec is not None and name in ERIDANI_TOOL_NAMES:
                     outcome = await eridani_exec.invoke(name, args)
+                    if hasattr(eridani_exec, "pop_resolved_run_ids"):
+                        for rid in eridani_exec.pop_resolved_run_ids():
+                            with suppress(OSError, WebSocketException):
+                                await send_peer_json({"type": "run_resolved", "run_id": rid})
                 else:
                     outcome = await pending_tools.invoke(send_peer_json, name, args, call_id=cid)
                 responses.append({"id": cid, "name": name, "response": outcome})
             if responses:
                 with suppress(OSError, WebSocketException):
                     await send_ws({"toolResponse": {"functionResponses": responses}})
+
+        async def poll_eridani_runs() -> None:
+            await ready.wait()
+            if provider_ended or eridani_exec is None:
+                return
+            if hasattr(eridani_exec, "baseline_runs"):
+                try:
+                    await eridani_exec.baseline_runs()
+                except Exception as exc:
+                    log.warning("Glass Eridani run baseline failed: %s", exc)
+            interval = max(0.01, float(eridani_poll_interval))
+            while not provider_ended:
+                await asyncio.sleep(interval)
+                if provider_ended:
+                    return
+                try:
+                    events = await eridani_exec.poll_run_events()
+                except Exception as exc:
+                    log.warning("Glass Eridani run poll failed: %s", exc)
+                    continue
+                for ev in events:
+                    if provider_ended:
+                        return
+                    if isinstance(ev, dict):
+                        with suppress(OSError, WebSocketException):
+                            await send_peer_json({"type": "eridani_event", **ev})
 
         async def from_glass() -> None:
             audio_cursor = 0.0
@@ -1254,6 +1365,21 @@ async def bridge_gemini(
                         formatted = _format_terminal_event(update)
                         if formatted is not None:
                             alert_text, _meta = formatted
+                            await send_ws(
+                                {
+                                    "clientContent": {
+                                        "turns": [{"role": "user", "parts": [{"text": alert_text}]}],
+                                        "turnComplete": True,
+                                    }
+                                }
+                            )
+                        continue
+                    if kind == "run_event" and eridani_exec is not None and ready.is_set() and not provider_ended:
+                        formatted = _format_run_event(update)
+                        if formatted is not None:
+                            alert_text, meta = formatted
+                            if hasattr(eridani_exec, "note_alert_run"):
+                                eridani_exec.note_alert_run(meta["run_id"])
                             await send_ws(
                                 {
                                     "clientContent": {
@@ -1381,6 +1507,11 @@ async def bridge_gemini(
             )
         )
 
+        eridani_poll_task = (
+            asyncio.create_task(poll_eridani_runs())
+            if eridani_exec is not None and hasattr(eridani_exec, "poll_run_events")
+            else None
+        )
         tasks = [
             asyncio.create_task(from_glass()),
             asyncio.create_task(from_provider()),
@@ -1400,6 +1531,10 @@ async def bridge_gemini(
                 await asyncio.wait_for(downlink.drain(), 4)
         finally:
             pending_tools.cancel_all()
+            if eridani_poll_task is not None and not eridani_poll_task.done():
+                eridani_poll_task.cancel()
+            if eridani_poll_task is not None:
+                await asyncio.gather(eridani_poll_task, return_exceptions=True)
             for t in list(tool_tasks):
                 t.cancel()
             if tool_tasks:
@@ -1425,6 +1560,7 @@ async def bridge_gpt(
     screen: dict | None = None,
     tool_resolver=None,
     eridani_session=None,
+    eridani_poll_interval: float = 4.0,
     connector=None,
 ) -> None:
     """Direct audio + caption + Layer-2..5 tool bridge between Glass and OpenAI GPT-Live (marin)."""
@@ -1432,7 +1568,11 @@ async def bridge_gpt(
     local_tools = "local" in tool_set
     remotea_tools = "remotea" in tool_set
     eridani_tools = "eridani" in tool_set
-    allowed = (LOCAL_TOOL_NAMES if local_tools else set()) | (REMOTEA_TOOL_NAMES if remotea_tools else set())
+    allowed = (
+        (LOCAL_TOOL_NAMES if local_tools else set())
+        | (REMOTEA_TOOL_NAMES if remotea_tools else set())
+        | ({"triage_terminal"} if eridani_tools else set())
+    )
     eridani_exec = (
         eridani_session
         if eridani_session is not None
@@ -1570,6 +1710,10 @@ async def bridge_gpt(
                 for idx, (name, args) in enumerate(steps[:4]):
                     if eridani_exec is not None and name in ERIDANI_TOOL_NAMES:
                         outcome = await eridani_exec.invoke(name, args)
+                        if hasattr(eridani_exec, "pop_resolved_run_ids"):
+                            for rid in eridani_exec.pop_resolved_run_ids():
+                                with suppress(OSError, WebSocketException):
+                                    await send_peer_json({"type": "run_resolved", "run_id": rid})
                     else:
                         outcome = await pending_tools.invoke(send_peer_json, name, args)
                     if isinstance(outcome.get("screen"), dict):
@@ -1596,6 +1740,32 @@ async def bridge_gpt(
             target_did = None if delegation_id in cancelled_delegations else delegation_id
             with suppress(OSError, WebSocketException):
                 await send_gpt_commentary(commentary, delegation_id=target_did)
+
+        async def poll_eridani_runs() -> None:
+            await ready.wait()
+            if provider_ended or eridani_exec is None:
+                return
+            if hasattr(eridani_exec, "baseline_runs"):
+                try:
+                    await eridani_exec.baseline_runs()
+                except Exception as exc:
+                    log.warning("Glass Eridani run baseline failed: %s", exc)
+            interval = max(0.01, float(eridani_poll_interval))
+            while not provider_ended:
+                await asyncio.sleep(interval)
+                if provider_ended:
+                    return
+                try:
+                    events = await eridani_exec.poll_run_events()
+                except Exception as exc:
+                    log.warning("Glass Eridani run poll failed: %s", exc)
+                    continue
+                for ev in events:
+                    if provider_ended:
+                        return
+                    if isinstance(ev, dict):
+                        with suppress(OSError, WebSocketException):
+                            await send_peer_json({"type": "eridani_event", **ev})
 
         async def from_glass() -> None:
             nonlocal latest_screen
@@ -1625,11 +1795,26 @@ async def bridge_gpt(
                         formatted = _format_terminal_event(update)
                         if formatted is not None:
                             alert_text, meta = formatted
-                            latest_screen = {
-                                **(latest_screen or {}),
-                                "alert_terminal_id": meta["terminal_id"],
-                                "alert_terminal_label": meta["terminal_label"],
-                            }
+                            next_screen = dict(latest_screen or {})
+                            next_screen.pop("alert_run_id", None)
+                            next_screen.pop("alert_run_label", None)
+                            next_screen["alert_terminal_id"] = meta["terminal_id"]
+                            next_screen["alert_terminal_label"] = meta["terminal_label"]
+                            latest_screen = next_screen
+                            await send_gpt_commentary(alert_text, delegation_id=None)
+                        continue
+                    if kind == "run_event" and eridani_exec is not None and ready.is_set() and not provider_ended:
+                        formatted = _format_run_event(update)
+                        if formatted is not None:
+                            alert_text, meta = formatted
+                            if hasattr(eridani_exec, "note_alert_run"):
+                                eridani_exec.note_alert_run(meta["run_id"])
+                            next_screen = dict(latest_screen or {})
+                            next_screen.pop("alert_terminal_id", None)
+                            next_screen.pop("alert_terminal_label", None)
+                            next_screen["alert_run_id"] = meta["run_id"]
+                            next_screen["alert_run_label"] = meta["run_label"]
+                            latest_screen = next_screen
                             await send_gpt_commentary(alert_text, delegation_id=None)
                         continue
                     continue
@@ -1785,6 +1970,11 @@ async def bridge_gpt(
             )
         )
 
+        eridani_poll_task = (
+            asyncio.create_task(poll_eridani_runs())
+            if eridani_exec is not None and hasattr(eridani_exec, "poll_run_events")
+            else None
+        )
         tasks = [
             asyncio.create_task(from_glass()),
             asyncio.create_task(from_provider()),
@@ -1804,6 +1994,10 @@ async def bridge_gpt(
                 await asyncio.wait_for(downlink.drain(), 4)
         finally:
             pending_tools.cancel_all()
+            if eridani_poll_task is not None and not eridani_poll_task.done():
+                eridani_poll_task.cancel()
+            if eridani_poll_task is not None:
+                await asyncio.gather(eridani_poll_task, return_exceptions=True)
             for t in list(tool_tasks):
                 t.cancel()
             if tool_tasks:

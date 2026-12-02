@@ -18,6 +18,7 @@ from .db import session_scope
 from .latency import mark
 from .domain import advisory, delete_source, deliver_occurrence, preferences, scan_schedules
 from .models import (
+    BudgetReservation,
     Delivery,
     Job,
     Notification,
@@ -29,6 +30,7 @@ from .models import (
 )
 
 logger = logging.getLogger("jarvis.worker")
+_UNSET = object()
 
 
 def valid_push_endpoint(endpoint):
@@ -56,14 +58,15 @@ def perform_job(job_id):
         job = db.get(Job, job_id)
         kind, owner = (job.kind, job.owner_id) if job else (None, None)
     with llm_trace.unit(kind or "job", seed="job:" + str(job_id), owner=owner, metadata={"job_id": job_id}):
-        return _perform_job(job_id)
+        return _perform_job(job_id, kind=kind)
 
 
-def _perform_job(job_id):
-    with session_scope() as db:
-        job = db.get(Job, job_id)
-        kind = job.kind if job else None
-        learning = kind in {"extract_memory", "embed_memory"}
+def _perform_job(job_id, kind=_UNSET):
+    if kind is _UNSET:
+        with session_scope() as db:
+            job = db.get(Job, job_id)
+            kind = job.kind if job else None
+    learning = kind in {"extract_memory", "embed_memory"}
     if kind and kind.startswith("context_"):
         from .context import pipeline
 
@@ -206,13 +209,13 @@ def dispatch_outbox(client, after=None):
                     "queue_name": "jarvis-context" if job.kind.startswith("context_")
                     else "jarvis-agent" if job.kind in {"agent_action", "glass_terminal_brief"}
                     else "jarvis-linear"
-                    if db.get(Job, row.job_id).kind in {"linear_sync", "linear_write", "linear_comment"}
+                    if job.kind in {"linear_sync", "linear_write", "linear_comment"}
                     else "jarvis-google"
-                    if db.get(Job, row.job_id).kind in {"google_sync", "google_write"}
+                    if job.kind in {"google_sync", "google_write"}
                     # The judge gates a live run, so it does not wait behind memory and overview work.
                     else "jarvis-judge" if job.kind == "agent_judge"
                     else "jarvis-memory"
-                    if db.get(Job, row.job_id).kind
+                    if job.kind
                     in {"extract_memory", "embed_memory", "review_memory", "about_you", "embed_note", "assess_field", "review_routing", "index_search", "organize_note", "summarize_session", "agent_summary", "agent_autolink", "record_overview", "place_by_meaning", "task_readiness", "run_learning", "run_ideas"}
                     else "jarvis",
                     "workflow_id": row.job_id + (":"+str(job.payload["dispatch_revision"]) if job.payload.get("dispatch_revision") else ""),
@@ -370,9 +373,7 @@ def housekeeping():
                 Job.kind == "chat", Job.status == "running", Job.created_at < now() - timedelta(minutes=10)
             )
         ):
-            reservation = db.get(
-                __import__("jarvis.models", fromlist=["BudgetReservation"]).BudgetReservation, job.id
-            )
+            reservation = db.get(BudgetReservation, job.id)
             if reservation and reservation.state == "reserved" and not budget.stale(reservation):
                 continue
             job.status, job.finished_at = "failed", now()

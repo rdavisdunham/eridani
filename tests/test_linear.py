@@ -898,3 +898,14 @@ def test_in_review_falls_back_to_a_started_state_without_a_review_state(linear):
     assert linear.writes[-1][1] == {"stateId": "progress"}
     with session_scope() as db:
         assert db.get(Task, tid).status == "in_review"  # The confirmed In Progress write keeps In review here.
+
+
+def test_apply_remote_skips_missing_task(linear):
+    tid, _ = imported()
+    with session_scope() as db:
+        conn = db.get(LinearConnection, "davin")
+        link = db.scalar(select(LinearIssue))
+        db.delete(db.get(Task, tid))
+        db.flush()
+        sync.apply_remote(db, conn, link, {**linear.rows["remote"], "title": "After delete"}, force=True)
+

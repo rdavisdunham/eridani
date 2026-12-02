@@ -29,6 +29,7 @@ from .observability import content_security_policy, init_sentry
 from .domain import DomainError, execute, owned, preferences, serial
 from .google_routes import router as google_router
 from .memory_service import semantic_search
+from .rate_limit import SlidingWindowRateLimiter
 from .models import (
     AuthSession,
     Command,
@@ -137,7 +138,7 @@ app.include_router(context_owner_router)
 app.mount("/api/v1/external/mcp", mcp_mount)
 app.router.routes.append(Route("/api/v1/external/mcp", mcp_bare_path))
 User = Annotated[Identity, Depends(authenticate)]
-login_attempts = defaultdict(deque)
+login_attempts = SlidingWindowRateLimiter(limit=10, window_seconds=60.0)
 
 
 @app.exception_handler(DomainError)
@@ -290,15 +291,10 @@ def ready():
 @app.post("/api/v1/auth/login")
 def login(body: Login, request: Request):
     key = client_ip(request)
-    attempts = login_attempts[key]
-    clock = time.monotonic()
-    while attempts and attempts[0] < clock - 60:
-        attempts.popleft()
-    if len(attempts) >= 10:
+    if not login_attempts.allow(key):
         raise DomainError("RATE_LIMITED", "Wait a minute before trying another pairing code.", 429)
-    attempts.append(clock)
     token, csrf = sign_in(body.token)
-    attempts.clear()
+    login_attempts.reset(key)
     response = JSONResponse({"csrf": csrf})
     response.set_cookie(
         "jarvis_session",

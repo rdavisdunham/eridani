@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dateutil import rrule, tz
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from .config import get_settings
 from .models import (
@@ -584,7 +584,6 @@ def capture_source(db, owner, content, native_id, role="user", conversation=None
         if conversation.private or not retained(db, owner, conversation.id):
             return None
     existing = db.scalar(select(Source).where(Source.owner_id == owner, Source.native_id == native_id))
-    existing = db.scalar(select(Source).where(Source.owner_id == owner, Source.native_id == native_id))
     if existing:
         return existing
     source = Source(
@@ -813,11 +812,14 @@ def mutate(db, owner, tool, args, command_id):
         ids = [item.task_id for item in args.items]
         if len(set(ids)) != len(ids):
             raise DomainError("INVALID_ARGUMENT", "Choose each task only once.")
+        checked = {}
         for item in args.items:
-            check_revision(owned(db, Task, item.task_id, owner, lock=True), item.expected_revision)
+            current = owned(db, Task, item.task_id, owner, lock=True)
+            check_revision(current, item.expected_revision)
+            checked[item.task_id] = current
         tasks, applied_ids, unchanged_ids = [], [], []
         for item in args.items:
-            current = owned(db, Task, item.task_id, owner)
+            current = checked[item.task_id]
             changes = item.model_dump(exclude_unset=True, exclude={"task_id", "expected_revision", "complete_open_items", "open_item_ids"})
             if all(getattr(current, key) == value for key, value in changes.items()):
                 tasks.append(serial(current))
@@ -1227,7 +1229,7 @@ def mutate(db, owner, tool, args, command_id):
 
 
 def scan_schedules(db, clock=None):
-    clock = clock or db.scalar(select(__import__("sqlalchemy").func.now()))
+    clock = clock or db.scalar(select(func.now()))
     rows = db.scalars(
         select(Schedule)
         .where(Schedule.status == "active", Schedule.next_run_at <= clock)

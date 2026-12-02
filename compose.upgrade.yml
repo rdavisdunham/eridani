@@ -32,7 +32,7 @@ services:
     profiles: [backup]
     build:
       context: .
-      dockerfile: Dockerfile.backup
+      dockerfile: deploy/railway/Dockerfile.backup
     environment:
       PGHOST: postgres
       PGUSER: jarvis

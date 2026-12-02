@@ -503,12 +503,7 @@ def availability(owner, start, end, minutes=30):
             from .planning import local_availability
 
             return local_availability(owner, begin, until, minutes)
-        if (
-            not configured()
-            or not account
-            or not account.calendar_enabled
-            or account.status == "needs_reconnect"
-        ):
+        if not configured() or account.status == "needs_reconnect":
             return {
                 "status": "unavailable",
                 "reason": "Connect Google Calendar in Settings.",

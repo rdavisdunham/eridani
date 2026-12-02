@@ -53,7 +53,7 @@ const record: CustomRecord = {
   title: subject.title, body: "", values: {}, inherited: {}, parent_id: null, status_id: "open", archived: false,
   task_id: subject.id, note_id: null, capabilities: ["work"], home: [], links: [], source, local_notes: "",
 };
-const host: TaskCardHost = { tasks, schedules, openNote: () => {}, newNote: () => {}, reminder: () => {}, reserveTime: () => {} };
+const host: TaskCardHost = { timezone: "America/Chicago", tasks, schedules, openNote: () => {}, newNote: () => {}, reminder: () => {}, reserveTime: () => {} };
 
 const quickView = () => <TaskCardHostContext.Provider value={host}>
   <RecordCard schema={schema} initial={record} choices={[]} canEdit onClose={() => {}} onChanged={async () => {}} onOpen={() => {}}/>

@@ -50,9 +50,9 @@ export function TaskDetails(p:Props){
 }
 function StandardTaskDetails(p: Props) {
   const [customHome,setCustomHome]=useState<CustomRecord|null>(null);
-  useEffect(()=>{void api<CustomRecord>("/structure/by-core/task/"+p.id).then(setCustomHome);},[p.id]);
+  useEffect(()=>{let live=true;void api<CustomRecord>("/structure/by-core/task/"+p.id).then(r=>{if(live)setCustomHome(r);}).catch(()=>{});return()=>{live=false;};},[p.id]);
   const [structure,setStructure]=useState<Schema|null>(null),[moving,setMoving]=useState(false);
-  useEffect(()=>{if(customHome&&!structure)void api<Schema>("/structure").then(setStructure).catch(()=>{});},[customHome,structure]);
+  useEffect(()=>{if(!customHome||structure)return;let live=true;void api<Schema>("/structure").then(s=>{if(live)setStructure(s);}).catch(()=>{});return()=>{live=false;};},[customHome,structure]);
   const annotation=useInlineGuard();
   // Start from the loaded list so the card renders at once; the fetch below replaces it.
   const [task, setTask] = useState<Task | null>(() => p.tasks.find((t) => t.id === p.id) ?? null);

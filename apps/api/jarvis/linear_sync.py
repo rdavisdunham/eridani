@@ -10,9 +10,10 @@ from sqlalchemy import select
 
 from .db import session_scope
 from .domain import DomainError, advisory, emit, enqueue_job
-from .google_auth import seal, unseal
 from .linear_client import CREATE_QUERY, UPDATE_QUERY, LinearClient, LinearFailure
 from .models import Job, LinearConnection, LinearIssue, Project, Task, now
+from .work_crypto import seal as _seal
+from .work_crypto import unseal as _unseal
 
 TERMINAL = {"succeeded", "failed", "cancelled", "unconfirmed", "conflict"}
 STATE_TYPES = {
@@ -182,7 +183,11 @@ def connect(owner, key):
             row.team_ids = []
             row.last_sync_at = row.full_sync_at = None
         row.workspace_id, row.workspace_name, row.viewer_id = org["id"], org["name"], viewer["id"]
-        row.credentials = seal({"api_key": key})
+        row.credentials = _seal(
+            {"api_key": key},
+            code="INTEGRATION_UNAVAILABLE",
+            message="Linear connection needs server setup.",
+        )
         row.enabled = True
         row.generation += 1
         row.revision += 1
@@ -292,9 +297,11 @@ def apply_remote(db, conn, link, remote, force=False):
     if not force and older(remote, link.snapshot or {}):
         return  # A reordered, older Linear read never rolls back a newer applied snapshot.
     task = db.scalar(select(Task).where(Task.id == link.task_id, Task.owner_id == conn.owner_id).with_for_update().execution_options(populate_existing=True))
+    if task is None:
+        return
     project = local_project(db, conn.owner_id, conn.workspace_id, remote.get("project"))
     status = remote_status(remote["state"])
-    if status == "in_progress" and task is not None and task.status == "in_review" and not review_state(conn, remote):
+    if status == "in_progress" and task.status == "in_review" and not review_state(conn, remote):
         status = "in_review"  # The team has no review state, so In review was pushed as a started state; keep it.
     changes = {
         "title": remote["title"],
@@ -570,11 +577,8 @@ def process_sync(job_id):
 
 
 def linear_key(conn):
-    """The stored Linear API key. The shared unseal() names Google when decryption fails; say Linear here."""
-    try:
-        return unseal(conn.credentials)["api_key"]
-    except DomainError:
-        raise DomainError("LINEAR_RECONNECT", "Reconnect Linear in Settings.", 409) from None
+    """The stored Linear API key."""
+    return _unseal(conn.credentials, provider="Linear")["api_key"]
 
 
 def require_editable(db, conn, link):

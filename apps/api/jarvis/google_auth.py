@@ -1,13 +1,12 @@
 """Verified Google identities: existing links or explicit email-bound invitations."""
 
-import json
 import secrets
 from datetime import timedelta
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from uuid import UUID
 
 import httpx
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
 from google_auth_oauthlib.flow import Flow
@@ -18,6 +17,9 @@ from .config import get_settings
 from .db import session_scope
 from .domain import DomainError, advisory, emit
 from .models import AuthSession, GoogleCalendar, GoogleCalendarEvent, GoogleIdentity, GoogleOAuthAttempt, now
+from .work_crypto import cipher as _cipher
+from .work_crypto import seal as _seal
+from .work_crypto import unseal as _unseal
 
 IDENTITY_SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email"]
 CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
@@ -40,21 +42,20 @@ def callback_uri():
 
 
 def cipher():
-    try:
-        return Fernet(get_settings().integration_encryption_key.encode())
-    except (ValueError, TypeError):
-        raise DomainError("INTEGRATION_UNAVAILABLE", "Google connection needs server setup.", 503) from None
+    return _cipher(code="INTEGRATION_UNAVAILABLE", message="Google connection needs server setup.")
 
 
 def seal(value):
-    return cipher().encrypt(json.dumps(value).encode()).decode()
+    return _seal(
+        value,
+        code="INTEGRATION_UNAVAILABLE",
+        message="Google connection needs server setup.",
+        ensure_ascii=True,
+    )
 
 
 def unseal(value):
-    try:
-        return json.loads(cipher().decrypt(value.encode()))
-    except (InvalidToken, ValueError, TypeError):
-        raise DomainError("GOOGLE_RECONNECT", "Reconnect Google in Settings.", 409) from None
+    return _unseal(value, provider="Google")
 
 
 def make_flow(purpose, state, verifier):

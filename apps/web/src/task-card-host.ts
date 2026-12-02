@@ -8,6 +8,7 @@ export type TaskCardHost = {
   /** The signed-in account, for "Davis (me)" and shared-workspace members. */
   account?: AccountContext;
   actors?: Actor[];
+  timezone?: string;
   tasks: Task[];
   schedules: Schedule[];
   openNote: (id: string) => void;

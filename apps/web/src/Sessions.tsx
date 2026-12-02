@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { Copy, ExternalLink, FolderInput, Trash2, X } from "lucide-react";
+import { Copy, ExternalLink, FolderInput, Trash2 } from "lucide-react";
 import { api, post } from "./api";
 import { sessionPages, watchSessionChanges, type SessionPage, type SessionPageState } from "./sessionPages";
-import { Dialog, Popover } from "./ux";
+import { Popover } from "./ux";
 import { liveChip, type LiveState } from "./remotea-model";
 
 export type AgentSession = {
@@ -147,7 +147,7 @@ const empty: Record<View, string> = {
 };
 
 /** The agent-sessions ledger: remotea sessions only, searchable by what was said in them; All/Live/Unfiled/Rules and
- * the list. Lives on the remotea page; `SessionsPanel` wraps it in a dialog. */
+ * the list. Lives on the remotea page. */
 export function SessionsLedger() {
   const [query, setQuery] = useState(""), [view, setView] = useState<View>("all");
   const [{ data, error, loading }, setListing] = useState<SessionPageState<AgentSession>>({ data: null, error: "", loading: false });
@@ -188,14 +188,4 @@ export function SessionsLedger() {
       </div>
     </>}
   </div>;
-}
-
-export function SessionsPanel({ onClose }: { onClose: () => void }) {
-  const close = useRef<HTMLButtonElement>(null);
-  useEffect(() => { close.current?.focus(); }, []);
-  return <Dialog onBackdrop={() => onClose()} onEscape={onClose} backdropClassName="activity-backdrop" className="activity-panel sessions-panel" aria-label="Agent sessions">
-    <header><div><h2>Sessions</h2><p>Sessions that ran in remotea.</p></div>
-      <button ref={close} className="btn-icon" aria-label="Close sessions" onClick={onClose}><X size={20}/></button></header>
-    <SessionsLedger/>
-  </Dialog>;
 }

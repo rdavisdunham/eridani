@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Tabs } from "./ux";
 import { connectionTabs, type ConnectionTab } from "./connection-tabs";
 // Meeting sources sit under Connections → Meetings; the panel hides itself when meeting context is off or the workspace is shared.
@@ -16,7 +16,10 @@ export function ConnectionsSettings({ tab, onTab, panels, meetings = false }: {
   const items = connectionTabs.filter(item => item.id === "meetings" ? meetings : panels[item.id] != null);
   const current = items.find(item => item.id === tab)?.id ?? items[0]?.id;
   const [visited, setVisited] = useState<ReadonlySet<ConnectionTab>>(() => new Set(current ? [current] : []));
-  if (current && !visited.has(current)) setVisited(new Set([...visited, current]));
+  useEffect(() => {
+    if (!current) return;
+    setVisited(prev => (prev.has(current) ? prev : new Set([...prev, current])));
+  }, [current]);
   if (!current) return null;
   return <div className="connections-settings">
     <Tabs id="connection-tab" label="Connections" className="tabs connection-tabs" panel="connection-panel"

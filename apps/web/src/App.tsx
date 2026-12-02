@@ -54,7 +54,7 @@ import { TaskTabs } from "./TaskTabs";
 import { Today } from "./Today";
 import { FinishedToday } from "./FinishedToday";
 import { isFinishedTask, mergeFinishedTasks, readFinishedTasks } from "./task-finished";
-import { initialView, isTaskTab, taskTabs, type TaskTab } from "./task-presets";
+import { initialView, isTaskTab, type TaskTab } from "./task-presets";
 import { validateSiteAction } from "./site-validation";
 import { noticeDestination, noticeStatus, openNotice } from "./notice-target";
 import { MemoryEditor } from "./MemoryEditor";
@@ -62,13 +62,11 @@ import { useEditorBridge } from "./editor-control";
 import {
   emptyTaskFilters,
   matchesTaskFilters,
-  sortTasks,
   type WorkLayout,
   type WorkSort,
   type WorkGroup,
   type TimelineSpan,
 } from "./work-views";
-import { LayoutSwitch } from "./WorkViews";
 import { ProductivityPage, OrganizationFilters } from "./Productivity";
 import {
   emptyOrganization,
@@ -84,7 +82,6 @@ import {
   AudioLines,
   Inbox as InboxIcon,
   Bell,
-  Brain,
   CalendarDays,
   CalendarPlus,
   ListFilter,
@@ -94,18 +91,15 @@ import {
   NotebookPen,
   ListChecks,
   Clock3,
-  Inbox,
   MessageCircle,
   Mic,
   Plus,
-  Repeat2,
   Search,
   Settings2,
   Shield,
   Square,
   SquareTerminal,
   Sun,
-  Trash2,
   VolumeX,
   X,
 } from "lucide-react";
@@ -156,8 +150,6 @@ import {
   useDialogFocus,
   dayInZone,
   timeLabel,
-  recurrenceLabel,
-  TaskRow,
   TaskDialog,
   ReminderDialog,
   MemoryCapture,
@@ -611,10 +603,12 @@ export default function App() {
     new Map<string, ReturnType<typeof command<unknown>>>(),
   );
   useEffect(() => {
-    if (!boot)
-      api<{ google: boolean; pairing: boolean }>("/auth/options")
-        .then((d) => { setGoogleLogin(d.google); setPairingLogin(d.pairing); })
-        .catch(() => {});
+    if (boot) return;
+    let live = true;
+    void api<{ google: boolean; pairing: boolean }>("/auth/options")
+      .then((d) => { if (live) { setGoogleLogin(d.google); setPairingLogin(d.pairing); } })
+      .catch(() => {});
+    return () => { live = false; };
   }, [!!boot]);
   useEffect(() => {
     const result = new URLSearchParams(location.search).get("google");
@@ -690,10 +684,12 @@ export default function App() {
   // snapshot; change-feed signals at or below it (including our own write echoes) are dropped.
   const [dailyFinished, setDailyFinished] = useState<Task[]>([]);
   const [localDay, setLocalDay] = useState(() => dayInZone("UTC"));
+  const prefetchedBoot = useRef<Bootstrap | null>(null);
   const loader = useRef<ReturnType<typeof createLoader> | null>(null);
   if (!loader.current)
     loader.current = createLoader(async ({ revision, current }) => {
-      const preferences = await api<Bootstrap>("/bootstrap");
+      const preferences = prefetchedBoot.current ?? (await api<Bootstrap>("/bootstrap"));
+      prefetchedBoot.current = null;
       const [taskData, scheduleData, noticeData, projectData] =
         await Promise.all([
           api<{ items: Task[]; next_cursor: string | null }>("/tasks?limit=200"),
@@ -735,7 +731,10 @@ export default function App() {
     });
   /** Explicit reload (user action or local change): immediate, refreshes dependent views. */
   const load = useCallback(
-    () => loader.current!.request({ immediate: true, revision: true }),
+    (initialBoot?: Bootstrap) => {
+      if (initialBoot) prefetchedBoot.current = initialBoot;
+      return loader.current!.request({ immediate: true, revision: true });
+    },
     [],
   );
   // A quick list finished from a box, a row or the Tasks page: the toast with Undo and the confirmation for unchecked
@@ -756,7 +755,7 @@ export default function App() {
       const info = await api<Bootstrap>("/bootstrap");
       setCsrf(info.csrf);
       setDevice(info.device_id);
-      setBoot(info);
+      setLocalDay(dayInZone(info.preferences.timezone));
       setCalendarDay((day) => day || dayInZone(info.preferences.timezone));
       const saved = sessionStorage.getItem("jarvis-conversation");
       if (saved && !conversationRef.current) {
@@ -773,7 +772,7 @@ export default function App() {
           sessionStorage.removeItem("jarvis-conversation");
         }
       }
-      await load();
+      await load(info);
       setError("");
       bootFailures.current = 0;
       setBootOutage(false);
@@ -894,7 +893,7 @@ export default function App() {
             if (data.learning) setMemoryStatus(data.learning);
           }
         })
-        .catch((e) => setError(e.message));
+        .catch((e) => { if (current) setError(e.message); });
     }, 200);
     return () => {
       current = false;
@@ -2050,15 +2049,17 @@ export default function App() {
     const finished = setupWasProposing.current && !setupProposing;
     setupWasProposing.current = setupProposing;
     if (!finished || !setupSession || !inSetup) return;
+    let live = true;
     // Dani's message about the proposal is in the setup conversation; show it, then open the review.
     const id = setupSession.conversation_id;
     if (id && !thinking && !chatSubmitLock.current)
       void api<{ id: string; messages: ChatMessage[] }>("/conversations/" + id).then(data => {
-        if (conversationRef.current === data.id) setMessages(data.messages);
+        if (live && conversationRef.current === data.id) setMessages(data.messages);
       }).catch(() => {});
     if (setupSession.status === "reviewing" && setupSession.tree_proposal_id)
       void openTreeReview(setupSession.tree_proposal_id);
     else if (setupSession.status === "reviewing" && setupSession.memory_candidates?.length) setMemoryReview(true);
+    return () => { live = false; };
   }, [setupProposing, setupSession, inSetup, thinking]);
   const voiceLive = !!voiceState && !voiceState.closed;
   const voiceWasLive = useRef(false);
@@ -2651,6 +2652,7 @@ export default function App() {
       tasks, schedules,
       account: { name: boot.name, accountId: boot.account_id, workspaceId: boot.workspace?.id ?? null },
       actors: organization.actors,
+      timezone: boot.preferences.timezone,
       openNote: (id) => void openNote(id),
       newNote: (task) => { setNoteEditor(blankNote(task)); setError(""); },
       reminder: (schedule, task) => setScheduleEditor({ schedule, task }),

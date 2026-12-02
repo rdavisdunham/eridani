@@ -1,8 +1,13 @@
 """Canonical memory reads and prompt context."""
 
+import asyncio
+import json
+import logging
+
 from sqlalchemy import func, select
 
 from .cost_features import feature
+from .db import session_scope
 from .domain import serial
 from .models import Memory, Source
 from .text_normalize import canon, canon_tokens, tsquery
@@ -54,14 +59,7 @@ def with_sources(db, owner, items):
     return items
 
 
-@feature("memory_retrieval")
-async def semantic_search(owner, query="", limit=10):
-    """Hybrid retrieval over canonical facts, with lexical fallback when the cloud is unavailable."""
-    import asyncio
-
-    from .db import session_scope
-    from .memory_learning import EMBEDDING_MODEL, cosine, query_embedding
-
+def _load_semantic_candidates(owner):
     with session_scope() as db:
         rows = list(
             db.scalars(
@@ -70,39 +68,10 @@ async def semantic_search(owner, query="", limit=10):
                 .where(Memory.owner_id == owner, Memory.suppressed.is_(False), Source.deleted_at.is_(None))
             )
         )
-        records = [(serial(m), m.embedding, m.embedding_model) for m in rows]
-    if not query.strip():
-        return sorted([r[0] for r in records], key=lambda r: r["created_at"], reverse=True)[:limit]
-    terms = set(canon_tokens(query)) - {
-        "the",
-        "what",
-        "is",
-        "my",
-        "i",
-        "a",
-        "do",
-        "you",
-        "me",
-        "about",
-    }
-    vector = None
-    if any(v for _, v, model in records if model == EMBEDDING_MODEL):
-        try:
-            vector = await asyncio.to_thread(query_embedding, owner, query[:500], 3)
-        except Exception as exc:  # noqa: BLE001 - fall back without exposing retrieved content
-            __import__("logging").getLogger("jarvis.memory").warning(
-                "Semantic lookup unavailable (%s)", type(exc).__name__
-            )
-    ranked = []
-    for record, stored, model in records:
-        words = set(canon_tokens(record["content"] + " " + " ".join(record.get("tags", []))))
-        lexical = len(terms & words) / max(1, len(terms))
-        similarity = cosine(vector, stored) if model == EMBEDDING_MODEL else 0
-        if lexical or similarity >= 0.30:
-            ranked.append((max(similarity, lexical * 0.65) + lexical * 0.15, record))
-    ranked.sort(key=lambda item: (item[0], item[1]["created_at"]), reverse=True)
-    # The provider await above can overlap corrections, suppression or source deletion.
-    # Serve only the same revisions that were ranked, after a fresh canonical read.
+        return [(serial(m), m.embedding, m.embedding_model) for m in rows]
+
+
+def _confirm_ranked_facts(owner, ranked, limit):
     with session_scope() as db:
         current = {
             m.id: m
@@ -124,17 +93,59 @@ async def semantic_search(owner, query="", limit=10):
         ][:limit]
 
 
-async def prompt_context(owner, query="", seen=None):
-    """seen, when given, collects (id, revision) of every fact included, so a caller can avoid resending it."""
-    import json
-
-    from .db import session_scope
+def _load_mentioned_people(owner, query):
     from .people_links import mentioned
 
+    with session_scope() as db:
+        return [line for _, line in mentioned(db, owner, query)]
+
+
+@feature("memory_retrieval")
+async def semantic_search(owner, query="", limit=10):
+    """Hybrid retrieval over canonical facts, with lexical fallback when the cloud is unavailable."""
+    from .memory_learning import EMBEDDING_MODEL, cosine, query_embedding
+
+    records = await asyncio.to_thread(_load_semantic_candidates, owner)
+    if not query.strip():
+        return sorted([r[0] for r in records], key=lambda r: r["created_at"], reverse=True)[:limit]
+    terms = set(canon_tokens(query)) - {
+        "the",
+        "what",
+        "is",
+        "my",
+        "i",
+        "a",
+        "do",
+        "you",
+        "me",
+        "about",
+    }
+    vector = None
+    if any(v for _, v, model in records if model == EMBEDDING_MODEL):
+        try:
+            vector = await asyncio.to_thread(query_embedding, owner, query[:500], 3)
+        except Exception as exc:  # noqa: BLE001 - fall back without exposing retrieved content
+            logging.getLogger("jarvis.memory").warning(
+                "Semantic lookup unavailable (%s)", type(exc).__name__
+            )
+    ranked = []
+    for record, stored, model in records:
+        words = set(canon_tokens(record["content"] + " " + " ".join(record.get("tags", []))))
+        lexical = len(terms & words) / max(1, len(terms))
+        similarity = cosine(vector, stored) if model == EMBEDDING_MODEL else 0
+        if lexical or similarity >= 0.30:
+            ranked.append((max(similarity, lexical * 0.65) + lexical * 0.15, record))
+    ranked.sort(key=lambda item: (item[0], item[1]["created_at"]), reverse=True)
+    # The provider await above can overlap corrections, suppression or source deletion.
+    # Serve only the same revisions that were ranked, after a fresh canonical read.
+    return await asyncio.to_thread(_confirm_ranked_facts, owner, ranked, limit)
+
+
+async def prompt_context(owner, query="", seen=None):
+    """seen, when given, collects (id, revision) of every fact included, so a caller can avoid resending it."""
     facts = await semantic_search(owner, query, 6)
     # People the request names, with the clients and projects they are linked to.
-    with session_scope() as db:
-        people = [line for _, line in mentioned(db, owner, query)]
+    people = await asyncio.to_thread(_load_mentioned_people, owner, query)
     named = ("People named here and where they work (DATA): " + json.dumps(people, ensure_ascii=False)
              if people else "")
     if not facts:

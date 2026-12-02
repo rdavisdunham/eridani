@@ -22,18 +22,12 @@ from . import glassface_live as live
 from .auth import digest
 from .db import session_scope
 from .domain import DomainError
-from .glassface_dani import active, authorized_settings, granted, leased_slot
-from .glassface_eridani_tools import (
-    ERIDANI_TOOL_DECLARATIONS,
-    ERIDANI_TOOL_NAMES,
-    ERIDANI_TOOLS_INSTRUCTIONS,
-    RUN_EVENT_KINDS,
-    EridaniToolSession,
-)
-from .glassface_gemini_stream import (
+from .glassface_audio import (
     DOWNLINK_RATE,
     GEMINI_LIVE_URL,
     GEMINI_MODELS,
+    MAX_FRAME,
+    RATE,
     THINKING_LEVELS,
     UPLINK_RATE,
     VOICE_NAME,
@@ -43,7 +37,14 @@ from .glassface_gemini_stream import (
     _mulaw_decode,
     _mulaw_encode,
 )
-from .glassface_media_stream import MAX_FRAME, RATE
+from .glassface_dani import active, authorized_settings, granted, leased_slot
+from .glassface_eridani_tools import (
+    ERIDANI_TOOL_DECLARATIONS,
+    ERIDANI_TOOL_NAMES,
+    ERIDANI_TOOLS_INSTRUCTIONS,
+    RUN_EVENT_KINDS,
+    EridaniToolSession,
+)
 from .models import BotCredential, now
 
 log = logging.getLogger("uvicorn.error")

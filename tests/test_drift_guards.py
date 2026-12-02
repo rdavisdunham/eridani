@@ -156,7 +156,11 @@ def test_push_and_in_app_notifications_open_the_same_place():
     assert views, "notification target parser"
     assert views <= {(c["notification"]["target"] or {}).get("view") for c in cases}, views
     # The page's Open button goes through the shared helper.
-    button = found(r'className="notice-primary" onClick=\{(.*?)\}>Open<', web("App.tsx"), "Notifications Open button")
+    button = found(
+        r'className="notice-primary"\s+onClick=\{(.*?)\}\s*>\s*Open\s*<',
+        web("NotificationsView.tsx"),
+        "Notifications Open button",
+    )
     assert "noticeDestination(n)" in button
 
 
@@ -213,9 +217,9 @@ def test_web_run_states_match_the_coordinator():
     from jarvis import run_coordinator
     from jarvis.session_models import TERMINAL_RUN_STATES
 
-    assert ts_union("remotea-model.ts", "RunState") == set(run_coordinator.STATES), (
-        "apps/web/src/remotea-model.ts RunState vs run_coordinator.TRANSITIONS")
-    terminal = strings(found(r"export const TERMINAL_RUN_STATES[^=]*=\s*\[(.*?)\]", web("remotea-model.ts"), "terminal"))
+    assert ts_union("remotea-types.ts", "RunState") == set(run_coordinator.STATES), (
+        "apps/web/src/remotea-types.ts RunState vs run_coordinator.TRANSITIONS")
+    terminal = strings(found(r"export const TERMINAL_RUN_STATES[^=]*=\s*\[(.*?)\]", web("remotea-timeline.ts"), "terminal"))
     assert set(terminal) == set(TERMINAL_RUN_STATES)
 
 
@@ -324,14 +328,14 @@ def test_tools_a_description_says_to_read_first_are_callable_with_the_same_key()
 
 
 def test_run_dialog_harnesses_match_the_backend():
-    """The Run dialog's agent choices (remotea-model.ts HARNESSES) are a copy of agent_control.HARNESSES: same
+    """The Run dialog's agent choices (remotea-types.ts HARNESSES) are a copy of agent_control.HARNESSES: same
     harness ids, and the first model listed for each is the backend's default (startBody omits it then)."""
     from jarvis.agent_control import HARNESSES
 
-    source = web("remotea-model.ts")
+    source = web("remotea-types.ts")
     block = found(r"export const HARNESSES = \[(.*?)\] as const;", source, "HARNESSES")
     entries = re.findall(r'id: "([a-z]+)", label: "[^"]+", models: \[\{ id: "([^"]+)"', block)
-    assert dict(entries) == HARNESSES, "apps/web/src/remotea-model.ts HARNESSES vs apps/api/jarvis/agent_control.py HARNESSES"
+    assert dict(entries) == HARNESSES, "apps/web/src/remotea-types.ts HARNESSES vs apps/api/jarvis/agent_control.py HARNESSES"
 
 
 # remotea's eridani-mcp.ts ERIDANI_MCP_TOOLS: the tools a spawned agent is told it has. remotea's source is not in

@@ -19,43 +19,55 @@ import { useUndoToast } from "./undo-toast";
 import "./details.css";
 import { z } from "zod";
 import { api } from "./api";
-import { AddSubtask, BugReportDetails, LinkedNotes, RelatedTasks, SaveTemplate, TaskRun, TaskSchedule } from "./TaskCardSections";
+import { AddSubtask, BugReportDetails, LinkedNotes, RelatedTasks, SaveTemplate, TaskRun, TaskSchedule, useTaskCardHost } from "./TaskCardSections";
 import { useEditor, choice, nullableId, tagsField } from "./editor-control";
 import type { Task, Schedule } from "./types";
-import type { Organization } from "./productivity";
+import { emptyOrganization, type Organization } from "./productivity";
 const LinearTask = lazy(() => import("./Linear").then((m) => ({ default: m.LinearTask })));
 type Props = {
   id: string;
   canEdit?: boolean;
-  organization: Organization;
-  tasks: Task[];
-  schedules: Schedule[];
-  zone: string;
+  organization?: Organization;
+  tasks?: Task[];
+  schedules?: Schedule[];
+  zone?: string;
   mutate: (tool: string, args: unknown, message: string) => Promise<unknown>;
   onClose: () => void;
   onTask: (task: Task) => void;
-  onNote: (id: string) => void;
-  onNewNote: (task: Task) => void;
-  onReminder: (schedule: Schedule | null, task: Task) => void;
-  onBlock: (task: Task) => void;
+  onNote?: (id: string) => void;
+  onNewNote?: (task: Task) => void;
+  onReminder?: (schedule: Schedule | null, task: Task) => void;
+  onBlock?: (task: Task) => void;
   /** remotea is on: offer the Run control. */
   remotea?: boolean;
   onOpenRun?: (run: string) => void;
 };
 export function TaskDetails(p:Props){
- const [quick,setQuick]=useState<boolean|null>(p.tasks.find(t=>t.id===p.id)?.is_quick_list??null);
- useEffect(()=>{let active=true;setQuick(p.tasks.find(t=>t.id===p.id)?.is_quick_list??null);void api<Task>("/tasks/"+p.id).then(t=>{if(active)setQuick(!!t.is_quick_list);}).catch(()=>{if(active)setQuick(false);});return()=>{active=false;};},[p.id]);
- if(quick)return <QuickListDetail refresh={p.tasks.filter(t=>t.id===p.id||t.parent_task_id===p.id).reduce((sum,t)=>sum+t.revision,0)} id={p.id} canEdit={p.canEdit} onClose={p.onClose} onChanged={()=>window.dispatchEvent(new Event("eri-quick-changed"))}/>;
+ const host=useTaskCardHost();
+ const tasks=p.tasks??host?.tasks??[];
+ const [quick,setQuick]=useState<boolean|null>(tasks.find(t=>t.id===p.id)?.is_quick_list??null);
+ useEffect(()=>{let active=true;setQuick(tasks.find(t=>t.id===p.id)?.is_quick_list??null);void api<Task>("/tasks/"+p.id).then(t=>{if(active)setQuick(!!t.is_quick_list);}).catch(()=>{if(active)setQuick(false);});return()=>{active=false;};},[p.id]);
+ if(quick)return <QuickListDetail refresh={tasks.filter(t=>t.id===p.id||t.parent_task_id===p.id).reduce((sum,t)=>sum+t.revision,0)} id={p.id} canEdit={p.canEdit} onClose={p.onClose} onChanged={()=>window.dispatchEvent(new Event("eri-quick-changed"))}/>;
  return <StandardTaskDetails {...p}/>;
 }
 function StandardTaskDetails(p: Props) {
+  const host = useTaskCardHost();
+  const organization = p.organization ?? emptyOrganization;
+  const actors = p.organization?.actors ?? host?.actors ?? [];
+  const tasks = p.tasks ?? host?.tasks ?? [];
+  const schedules = p.schedules ?? host?.schedules ?? [];
+  const zone = p.zone ?? host?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const openNote = p.onNote ?? ((id: string) => { p.onClose(); host?.openNote(id); });
+  const openNewNote = p.onNewNote ?? ((t: Task) => { p.onClose(); host?.newNote(t); });
+  const openReminder = p.onReminder ?? ((s: Schedule | null, t: Task) => { p.onClose(); host?.reminder(s, t); });
+  const openBlock = p.onBlock ?? ((t: Task) => { p.onClose(); host?.reserveTime(t); });
   const [customHome,setCustomHome]=useState<CustomRecord|null>(null);
   useEffect(()=>{let live=true;void api<CustomRecord>("/structure/by-core/task/"+p.id).then(r=>{if(live)setCustomHome(r);}).catch(()=>{});return()=>{live=false;};},[p.id]);
   const [structure,setStructure]=useState<Schema|null>(null),[moving,setMoving]=useState(false);
   useEffect(()=>{if(!customHome||structure)return;let live=true;void api<Schema>("/structure").then(s=>{if(live)setStructure(s);}).catch(()=>{});return()=>{live=false;};},[customHome,structure]);
   const annotation=useInlineGuard();
   // Start from the loaded list so the card renders at once; the fetch below replaces it.
-  const [task, setTask] = useState<Task | null>(() => p.tasks.find((t) => t.id === p.id) ?? null);
+  const [task, setTask] = useState<Task | null>(() => tasks.find((t) => t.id === p.id) ?? null);
   const current = useRef<Task | null>(task),
     flight = useRef<Promise<unknown> | null>(null);
   const [busy, setBusy] = useState(false),
@@ -95,7 +107,7 @@ function StandardTaskDetails(p: Props) {
     };
   }, [p.id]);
   useEffect(() => {
-    const fresh = p.tasks.find((t) => t.id === p.id);
+    const fresh = tasks.find((t) => t.id === p.id);
     if (
       fresh &&
       current.current &&
@@ -106,7 +118,7 @@ function StandardTaskDetails(p: Props) {
       current.current = fresh;
       setTask(fresh);
     }
-  }, [p.tasks, p.id]);
+  }, [tasks, p.id]);
   async function save(changes: Record<string, unknown>) {
     if (p.canEdit === false)
       throw new Error("You have view access to this workspace.");
@@ -130,7 +142,7 @@ function StandardTaskDetails(p: Props) {
       patch.due_timezone = null;
     }
     if (patch.due_time && !patch.due_timezone && !t.due_timezone)
-      patch.due_timezone = p.zone;
+      patch.due_timezone = zone;
     const changed = Object.fromEntries(
       Object.entries(patch).filter(
         ([k, v]) =>
@@ -233,13 +245,13 @@ function StandardTaskDetails(p: Props) {
     deadline_alert:z.enum(["default","on","off"]),
     alert_urgent:z.boolean(),
     priority: z.number().int().min(0).max(3),
-    project_id: nullableId(p.organization.projects.map((x) => x.id)),
-    space_id: nullableId(p.organization.spaces.map((x) => x.id)),
-    area_id: nullableId(p.organization.areas.map((x) => x.id)),
+    project_id: nullableId(organization.projects.map((x) => x.id)),
+    space_id: nullableId(organization.spaces.map((x) => x.id)),
+    area_id: nullableId(organization.areas.map((x) => x.id)),
     parent_task_id: nullableId(
-      p.tasks.filter((x) => x.id !== p.id).map((x) => x.id),
+      tasks.filter((x) => x.id !== p.id).map((x) => x.id),
     ),
-    assignee_id: choice(p.organization.actors.map((x) => x.id)),
+    assignee_id: choice(actors.map((x) => x.id)),
     work_type: z.string().max(80),
     tags: tagsField,
     planned_date: z.string().date().or(z.literal("")).nullable(),
@@ -399,11 +411,11 @@ function StandardTaskDetails(p: Props) {
       ))}
     </select>
   );
-  const children = p.tasks.filter(
+  const children = tasks.filter(
     (t) => t.parent_task_id === p.id && !t.archived,
   );
-  const parent = p.tasks.find((t) => t.id === task?.parent_task_id);
-  const reminders = p.schedules.filter((s) => s.task_id === p.id);
+  const parent = tasks.find((t) => t.id === task?.parent_task_id);
+  const reminders = schedules.filter((s) => s.task_id === p.id);
   const locked = busy || p.canEdit === false;
   const home = customHome?.home.map((h) => h.title).join(" / ");
   const homeToast = useUndoToast(async () => { setCustomHome(await api<CustomRecord>("/structure/by-core/task/" + p.id)); await reload().catch(() => {}); }, "Move undone.");
@@ -490,9 +502,9 @@ function StandardTaskDetails(p: Props) {
                 const created = await p.mutate("task.create", { title, parent_task_id: p.id }, "Subtask added");
                 if (!created) throw new Error("The subtask was not added.");
               }}/>}
-              <LinkedNotes taskId={p.id} disabled={locked} onOpen={(id) => void leave(() => p.onNote(id))} onNew={() => void leave(() => p.onNewNote(current.current!))}/>
+              <LinkedNotes taskId={p.id} disabled={locked} onOpen={(id) => void leave(() => openNote(id))} onNew={() => void leave(() => openNewNote(current.current!))}/>
               <TaskSchedule reminders={reminders} isTemplate={!!task.is_template} disabled={locked}
-                onReminder={(s) => void leave(() => p.onReminder(s, current.current!))} onReserve={() => void leave(() => p.onBlock(current.current!))}/>
+                onReminder={(s) => void leave(() => openReminder(s, current.current!))} onReserve={() => void leave(() => openBlock(current.current!))}/>
               <Suspense fallback={null}><LinearTask
                 task={task}
                 mutate={p.mutate}
@@ -529,19 +541,19 @@ function StandardTaskDetails(p: Props) {
                   !!task.is_template,
                 )}</Prop>
                 <Prop label="Due" hint="When it must be finished. A deadline does not send an alert by itself.">
-                  <DateField label="Due date" value={task.due_date} today={dayInZone(p.zone)} empty="No deadline" disabled={locked}
-                    time={{ value: task.due_time ?? null, zone: task.due_timezone ?? null, homeZone: p.zone }}
+                  <DateField label="Due date" value={task.due_date} today={dayInZone(zone)} empty="No deadline" disabled={locked}
+                    time={{ value: task.due_time ?? null, zone: task.due_timezone ?? null, homeZone: zone }}
                     onChange={(c) => void leave(() => { void save({ due_date: c.date ?? "", due_time: c.time ?? null, due_timezone: c.zone ?? null }).catch(() => {}); })}/>
                 </Prop>
                 <Prop label="Do date" hint="The day you intend to work on it. Not a deadline.">
-                  <DateField label="Do date" value={task.planned_date} today={dayInZone(p.zone)} empty="Not set" disabled={locked}
+                  <DateField label="Do date" value={task.planned_date} today={dayInZone(zone)} empty="Not set" disabled={locked}
                     onChange={(c) => void leave(() => { void save({ planned_date: c.date ?? "" }).catch(() => {}); })}/>
                 </Prop>
                 <Prop label="Priority">
                   <PriorityControl value={task.priority ?? 0} disabled={locked} onChange={(value) => void leave(() => { void save({ priority: value }).catch(() => {}); })}/>
                 </Prop>
                 <Prop label="Estimate">{text("estimate_minutes", "Estimate (minutes)", "number")}</Prop>
-                <Prop label="Assigned to"><AssigneePicker value={{ id: task.assignee_id, name: task.assignee }} actors={p.organization.actors} disabled={locked}
+                <Prop label="Assigned to"><AssigneePicker value={{ id: task.assignee_id, name: task.assignee }} actors={actors} disabled={locked}
                   onChange={(o) => void leave(() => { void save(o.actorId ? { assignee_id: o.actorId } : { assignee: o.name }).catch(() => {}); })}/></Prop>
                 <div className="prop-divider"/>
                 <Prop label="Deadline alert">{select("deadline_alert","Deadline alert",[{id:"default",name:"Use my setting"},{id:"on",name:"On"},{id:"off",name:"Off"}])}</Prop>

@@ -276,3 +276,26 @@ async def test_sse_events_avoids_05s_polling_wakes_on_notify_and_emits_deltas_an
     assert hub._listener_task is None
     assert not hub._subscribers
     assert not work_stream._subscribers
+
+
+def test_domain_emit_executes_pg_notify_on_eridani_events():
+    from jarvis import domain
+
+    added = []
+    executed = []
+
+    class FakeDb:
+        def add(self, obj):
+            added.append(obj)
+
+        def execute(self, stmt, params=None):
+            executed.append((str(stmt), params))
+
+    domain.emit(FakeDb(), "owner-a", "today.changed", "rec-1")
+    assert len(added) == 1
+    assert added[0].owner_id == "owner-a"
+    assert added[0].kind == "today.changed"
+    assert any(
+        "pg_notify" in sql and params == {"channel": api.EVENT_CHANNEL, "owner": "owner-a"}
+        for sql, params in executed
+    )

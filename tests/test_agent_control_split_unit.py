@@ -493,3 +493,15 @@ def test_split_host_and_proposal_helpers_db_free():
     assert agent_control.is_yes("yes but change the model") is False
     assert agent_control.names_one("run it in jarvis please", ("jarvis", "other")) is True
     assert agent_control.names_one("run it in jarvis?", ("jarvis",)) is False
+
+
+def test_target_verify_status_and_launch_tolerate_optional_fields():
+    assert remotea_hosts.target_verify_status({"verify_status": [{"id": "tests", "ready": True}]}) == [
+        {"id": "tests", "ready": True}
+    ]
+    assert remotea_hosts.target_verify_status(
+        {"verify_status": [{"id": "tests", "ready": False, "reason": "missing deps"}]}
+    ) == [{"id": "tests", "ready": False, "reason": "missing deps"}]
+    assert remotea_hosts.target_launch({"launch": {"claude": {"ready": True, "version": "1.0"}}}) == {
+        "claude": {"ready": True, "version": "1.0"}
+    }

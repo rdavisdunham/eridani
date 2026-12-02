@@ -522,10 +522,14 @@ def owned(db, model, record_id, owner, lock=False):
     return obj
 
 
+EVENT_CHANNEL = "eridani_events"
+
+
 def emit(db, owner, kind, entity, revision=None):
     # Assign event IDs only while holding the owner's commit-order lock.
     advisory(db, f"events:{owner}")
     db.add(Event(owner_id=owner, kind=kind, entity_id=entity, revision=revision))
+    db.execute(text("SELECT pg_notify(:channel, :owner)"), {"channel": EVENT_CHANNEL, "owner": str(owner)})
     if kind in {"record.changed", "structure.changed", "task.changed", "note.changed", "project.changed", "goal.changed", "space.changed", "area.changed", "actor.changed"}:
         from .search_index import queue_index
         queue_index(db, owner)

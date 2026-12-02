@@ -28,7 +28,7 @@ from .config import get_settings
 from .db import session_scope
 from .latency import mark
 from .observability import content_security_policy, init_sentry
-from .domain import DomainError, execute, owned, preferences, serial, serial_many, serial_notifications
+from .domain import EVENT_CHANNEL, DomainError, execute, owned, preferences, serial, serial_many, serial_notifications
 from .google_routes import router as google_router
 from .memory_service import semantic_search
 from .rate_limit import SlidingWindowRateLimiter
@@ -1005,7 +1005,6 @@ def job(job_id: str, user: User):
         return serial(owned(db, Job, job_id, user.owner_id))
 
 
-EVENT_CHANNEL = "eridani_events"
 EVENT_HEARTBEAT_SECONDS = 5.0
 EVENT_REFRESH_SECONDS = 20.0
 EVENT_FALLBACK_POLL_SECONDS = 12.0

@@ -188,11 +188,12 @@ def target_launch(item):
     out = {}
     for name, probe in value.items():
         if name in HARNESSES and isinstance(probe, dict) and isinstance(probe.get("ready"), bool):
+            error = clip(probe.get("error"))
             out[name] = {
                 "ready": probe["ready"],
                 "version": clip(probe.get("version"), 100),
                 **({"managed": probe["managed"]} if isinstance(probe.get("managed"), bool) else {}),
-                **({"error": clip(probe["error"])} if clip(probe.get("error")) else {}),
+                **({"error": error} if error else {}),
             }
     return out
 
@@ -208,10 +209,11 @@ def target_verify_status(item):
     for v in value[:50]:
         if not (isinstance(v, dict) and isinstance(v.get("id"), str) and isinstance(v.get("ready"), bool)):
             continue
+        reason = clip(v.get("reason"))
         entry = {
             "id": str(v["id"])[:64],
             "ready": v["ready"],
-            **({"reason": clip(v["reason"])} if clip(v["reason"]) else {}),
+            **({"reason": reason} if reason else {}),
         }
         timeout = verify_timeout(item, entry["id"])
         if timeout:

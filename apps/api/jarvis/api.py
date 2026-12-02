@@ -3,6 +3,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import time
 import threading
 from collections import defaultdict, deque
@@ -11,6 +12,7 @@ from datetime import date, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
+import psycopg
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -1003,6 +1005,129 @@ def job(job_id: str, user: User):
         return serial(owned(db, Job, job_id, user.owner_id))
 
 
+EVENT_CHANNEL = "eridani_events"
+EVENT_HEARTBEAT_SECONDS = 5.0
+EVENT_REFRESH_SECONDS = 20.0
+EVENT_FALLBACK_POLL_SECONDS = 12.0
+EVENT_LISTEN_IDLE_SECONDS = 30.0
+EVENT_LISTEN_BACKOFF = (0.5, 30.0)
+_events_logger = logging.getLogger("jarvis.events")
+
+
+class _EventHub:
+    """Shared process-level Postgres LISTEN + local wakeup fan-out hub for /api/v1/events."""
+
+    def __init__(self, *, channel: str = EVENT_CHANNEL, connector=None):
+        self.channel = channel
+        self._connector = connector
+        self._subscribers: dict[str, dict[asyncio.Event, asyncio.AbstractEventLoop]] = defaultdict(dict)
+        self._listener_task: asyncio.Task | None = None
+        self._listener_loop: asyncio.AbstractEventLoop | None = None
+
+    def _connect(self):
+        if self._connector is not None:
+            return self._connector()
+        from .agent_link import listen_dsn
+
+        return psycopg.AsyncConnection.connect(
+            listen_dsn(),
+            autocommit=True,
+            connect_timeout=10,
+            application_name="eridani-sse-events",
+        )
+
+    def subscribe(self, owner_id: str) -> asyncio.Event:
+        loop = asyncio.get_running_loop()
+        wakeup = asyncio.Event()
+        self._subscribers[owner_id][wakeup] = loop
+        self._ensure_listener(loop)
+        return wakeup
+
+    async def unsubscribe(self, owner_id: str, wakeup: asyncio.Event) -> None:
+        group = self._subscribers.get(owner_id)
+        if group is not None:
+            group.pop(wakeup, None)
+            if not group:
+                self._subscribers.pop(owner_id, None)
+        if not self._subscribers and self._listener_task is not None:
+            task = self._listener_task
+            listener_loop = self._listener_loop
+            self._listener_task = None
+            self._listener_loop = None
+            if listener_loop is asyncio.get_running_loop() and not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+    def _ensure_listener(self, loop: asyncio.AbstractEventLoop) -> None:
+        if self._listener_loop is not loop:
+            self._listener_task = None
+            self._listener_loop = loop
+        if self._listener_task is None or self._listener_task.done():
+            self._listener_task = loop.create_task(self.listen())
+
+    def notify(self, owner_id: str | None = None) -> None:
+        """Wake subscribed SSE tabs for `owner_id` (or all tabs if `owner_id` is None/empty)."""
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if owner_id:
+            targets = list(self._subscribers.get(owner_id, {}).items())
+        else:
+            targets = [item for group in self._subscribers.values() for item in group.items()]
+        for wakeup, sub_loop in targets:
+            if sub_loop.is_closed():
+                continue
+            if sub_loop is running_loop:
+                wakeup.set()
+            else:
+                with suppress(RuntimeError):
+                    sub_loop.call_soon_threadsafe(wakeup.set)
+
+    @staticmethod
+    def _parse_owner(payload: str) -> str | None:
+        text_payload = (payload or "").strip()
+        if not text_payload:
+            return None
+        if text_payload.startswith("{"):
+            try:
+                data = json.loads(text_payload)
+            except ValueError:
+                return text_payload
+            if isinstance(data, dict):
+                owner = data.get("owner_id") or data.get("o")
+                return str(owner).strip() if owner else None
+        return text_payload
+
+    async def listen(self) -> None:
+        delay = EVENT_LISTEN_BACKOFF[0]
+        while True:
+            try:
+                async with await self._connect() as conn:
+                    await conn.execute(f"LISTEN {self.channel}")
+                    delay = EVENT_LISTEN_BACKOFF[0]
+                    # Notifies emitted before LISTEN was established are gone; wake current tabs once.
+                    self.notify(None)
+                    while True:
+                        async for note in conn.notifies(timeout=EVENT_LISTEN_IDLE_SECONDS):
+                            self.notify(self._parse_owner(note.payload))
+                        await conn.execute("SELECT 1")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - never take the web process down
+                _events_logger.warning(
+                    "sse event listener disconnected (%s); reconnecting in %.1fs",
+                    type(exc).__name__,
+                    delay,
+                )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, EVENT_LISTEN_BACKOFF[1])
+
+
+event_hub = _EventHub()
+
+
 @app.get("/api/v1/events")
 async def events(request: Request, user: User, after: int = 0):
     try:
@@ -1014,14 +1139,15 @@ async def events(request: Request, user: User, after: int = 0):
         from . import work_stream
 
         cursor = after
-        ticks = 0
         yield "retry: 3000\n: connected\n\n"
         previews = work_stream.subscribe(user.owner_id, user.device_id)
+        wakeup = event_hub.subscribe(user.owner_id)
         try:
-            async for chunk in poll(cursor, ticks, previews):
+            async for chunk in poll(cursor, previews, wakeup):
                 yield chunk
         finally:
             work_stream.unsubscribe(user.owner_id, user.device_id, previews)
+            await event_hub.unsubscribe(user.owner_id, wakeup)
 
     def read_events(cursor):
         with session_scope() as db:
@@ -1045,31 +1171,80 @@ async def events(request: Request, user: User, after: int = 0):
             )
             return "events", [(event.id, serial(event)) for event in events]
 
-    async def poll(cursor, ticks, previews):
-        from . import work_stream
-
+    async def poll(cursor, previews, wakeup):
         loop = asyncio.get_running_loop()
-        while not await request.is_disconnected():
-            batch = await run_in_threadpool(read_events, cursor)
-            if batch is None:
-                return
-            kind, payload = batch
-            if kind == "access_revoked":
-                yield f"event: access_revoked\ndata: {json.dumps(payload)}\n\n"
-                return
-            for identity, event in payload:
-                cursor = identity
-                yield f"id: {cursor}\ndata: {json.dumps(event)}\n\n"
-            ticks += 1
-            if ticks % 10 == 0:
-                yield ": heartbeat\n\n"
-            if ticks % 40 == 0:
-                yield "event: refresh\ndata: {}\n\n"
-            # Until the next poll, pass on Dani's streamed reply text as it arrives (no id: never a cursor).
-            deadline = loop.time() + 0.5
-            while (left := deadline - loop.time()) > 0:
-                for delta in await work_stream.drain(previews, left):
+        now_t = loop.time()
+        next_heartbeat = now_t + EVENT_HEARTBEAT_SECONDS
+        next_refresh = now_t + EVENT_REFRESH_SECONDS
+        next_poll = now_t + EVENT_FALLBACK_POLL_SECONDS
+        need_poll = True
+        wake_task: asyncio.Task | None = None
+        preview_task: asyncio.Task | None = None
+        try:
+            while not await request.is_disconnected():
+                if need_poll or wakeup.is_set():
+                    need_poll = False
+                    wakeup.clear()
+                    if wake_task is not None and wake_task.done():
+                        wake_task = None
+                    batch = await asyncio.to_thread(read_events, cursor)
+                    if batch is None:
+                        return
+                    kind, payload = batch
+                    if kind == "access_revoked":
+                        yield f"event: access_revoked\ndata: {json.dumps(payload)}\n\n"
+                        return
+                    for identity, event in payload:
+                        cursor = identity
+                        yield f"id: {cursor}\ndata: {json.dumps(event)}\n\n"
+                    next_poll = loop.time() + EVENT_FALLBACK_POLL_SECONDS
+                    if len(payload) == 200:
+                        need_poll = True
+                        continue
+
+                while not previews.empty():
+                    delta = previews.get_nowait()
                     yield f"event: work_delta\ndata: {json.dumps(delta, ensure_ascii=False)}\n\n"
+
+                now_t = loop.time()
+                if now_t >= next_heartbeat:
+                    next_heartbeat = now_t + EVENT_HEARTBEAT_SECONDS
+                    yield ": heartbeat\n\n"
+                    continue
+                if now_t >= next_refresh:
+                    next_refresh = now_t + EVENT_REFRESH_SECONDS
+                    yield "event: refresh\ndata: {}\n\n"
+                    continue
+                if now_t >= next_poll:
+                    need_poll = True
+                    continue
+
+                if wake_task is None:
+                    wake_task = asyncio.create_task(wakeup.wait())
+                if preview_task is None:
+                    preview_task = asyncio.create_task(previews.get())
+                timeout = max(0.0, min(next_heartbeat, next_refresh, next_poll) - now_t)
+                done, _ = await asyncio.wait(
+                    {wake_task, preview_task},
+                    timeout=timeout,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if preview_task in done:
+                    delta = preview_task.result()
+                    preview_task = None
+                    yield f"event: work_delta\ndata: {json.dumps(delta, ensure_ascii=False)}\n\n"
+                    while not previews.empty():
+                        delta = previews.get_nowait()
+                        yield f"event: work_delta\ndata: {json.dumps(delta, ensure_ascii=False)}\n\n"
+                if wake_task in done:
+                    wake_task = None
+                    need_poll = True
+        finally:
+            for task in (wake_task, preview_task):
+                if task is not None and not task.done():
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
 
     return StreamingResponse(
         stream(),

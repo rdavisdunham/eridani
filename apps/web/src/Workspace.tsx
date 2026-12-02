@@ -1,4 +1,3 @@
-import { matchesTaskTab } from "./task-presets";
 import {
   matchesOrganization,
   type Organization,
@@ -6,50 +5,25 @@ import {
 } from "./productivity";
 import { useEffect, useMemo, useState } from "react";
 import { CalendarDays, Clock3, Plus, Repeat2, Check } from "lucide-react";
-import { LayoutSwitch, TaskBoard, Timeline } from "./WorkViews";
-import {
-  matchesTaskFilters,
-  sortTasks,
-  type TaskFilters,
-  type WorkLayout,
-  type WorkSort,
-  type WorkGroup,
-  type TimelineSpan,
-} from "./work-views";
+import { matchesTaskFilters, type TaskFilters } from "./work-views";
 import { CalendarView } from "./CalendarView";
 import type { GoogleStatus } from "./GoogleSettings";
 import { rangeView, rememberRange, type CalendarRangeData } from "./calendar-cache";
 import { api } from "./api";
-import { TaskRow, timeLabel } from "./components";
+import { timeLabel } from "./components";
 import {
   calendarRange,
   type CalendarMode,
   matchesStatus,
   scheduleProject,
-  shiftDate,
 } from "./workspace";
 import type { Task, Schedule, Notice, Project, CalendarEntry } from "./types";
 
 type Props = {
-  preset?: "all" | "today" | "inbox" | "week";
-  layout: WorkLayout;
-  onLayout: (layout: WorkLayout) => void;
-  sort: WorkSort;
-  group: WorkGroup;
   taskFilters: TaskFilters;
-  timelineDate: string;
-  timelineSpan: TimelineSpan;
-  onTimelineDate: (date: string) => void;
-  onTimelineSpan: (span: TimelineSpan) => void;
-
   organization: Organization;
   organizationFilter: OrganizationFilter;
   onGoogleEvent: (event: CalendarEntry) => void;
-  selecting: boolean;
-  selectedIds: string[];
-  onSelecting: (value: boolean) => void;
-  onSelection: (ids: string[]) => void;
-  onBulk: () => void;
   highlight?: string | null;
   calendar: boolean;
   calendarMode: CalendarMode;
@@ -67,9 +41,7 @@ type Props = {
   project: string;
   kind: string;
   busy: boolean;
-  onTask: (task: Task) => void;
   onSchedule: (schedule: Schedule) => void;
-  toggle: (task: Task) => void;
   createTask: (date?: string) => void;
   createReminder: (date?: string) => void;
   mutate: (tool: string, args: unknown, message: string) => Promise<unknown>;
@@ -129,41 +101,14 @@ export function Workspace(p: Props) {
   const selectedProject = p.projects.find(
     (project) => project.name === p.project,
   )?.id;
-  const taskMatches = (t: Task) =>
-    matchesTaskFilters(t, p.taskFilters) &&
-    matchesStatus(t.status, p.status) &&
-    (!p.project || t.project === p.project) &&
-    (!query ||
-      [t.title, t.notes, t.project, t.assignee, t.work_type, ...(t.tags ?? [])]
-        .join(" ")
-        .toLocaleLowerCase()
-        .includes(query));
-  const matchedTasks = p.tasks
-    .filter((t) => matchesTaskTab(t, p.preset ?? "all", p.today))
-    .filter((t) => matchesOrganization(t, p.organizationFilter, p.organization))
-    .filter(
-      (t) =>
-        taskMatches(t) ||
-        (p.kind === "all" &&
-          matchesTaskFilters(t, p.taskFilters) &&
-          matchesStatus(t.status, p.status) &&
-          (!p.project || t.project === p.project) &&
-          !!query &&
-          p.schedules.some(
-            (s) =>
-              s.task_id === t.id && s.title.toLocaleLowerCase().includes(query),
-          )),
-    );
-  const tasks = sortTasks(matchedTasks, p.sort);
   const hasTaskFilters = Object.values(p.taskFilters).some(Boolean);
   const reminders = p.schedules
     .filter(
       (s) =>
-        (!p.preset || p.preset === "all") &&
-        (!hasTaskFilters ||
-          !!p.tasks.find(
-            (t) => t.id === s.task_id && matchesTaskFilters(t, p.taskFilters),
-          )),
+        !hasTaskFilters ||
+        !!p.tasks.find(
+          (t) => t.id === s.task_id && matchesTaskFilters(t, p.taskFilters),
+        ),
     )
     .filter((s) =>
       matchesOrganization(
@@ -214,10 +159,7 @@ export function Workspace(p: Props) {
     ? events
         .filter((e) => p.calendarMode === "week" || e.date === p.day)
         .map((e) => e.entity_id)
-    : [
-        ...(p.kind !== "reminder" ? tasks.map((t) => t.id) : []),
-        ...(p.kind !== "task" ? reminders.map((s) => s.id) : []),
-      ];
+    : reminders.map((s) => s.id);
   const visibleKey = visible.slice(0, 60).join(",");
   useEffect(
     () => p.onVisible(visibleKey ? visibleKey.split(",") : []),
@@ -295,28 +237,11 @@ export function Workspace(p: Props) {
       aria-label={p.calendar ? "Calendar workspace" : "Tasks workspace"}
       id={p.calendar ? undefined : "task-workspace"}
       role={p.calendar ? undefined : "tabpanel"}
-      aria-labelledby={
-        p.calendar ? undefined : "task-tab-" + (p.preset ?? "all")
-      }
+      aria-labelledby={p.calendar ? undefined : "task-tab-all"}
     >
       {!p.calendar && <div className="workspace-actions">
-        {p.kind === "reminder" ? (
-          <span className="footnote">Task alerts</span>
-        ) : (
-          <LayoutSwitch value={p.layout} onChange={p.onLayout} />
-        )}
+        <span className="footnote">Task alerts</span>
         <details className="workspace-add action-menu"><summary>Actions</summary><div>
-          {p.kind !== "reminder" && (
-            <button
-              className="text-button"
-              onClick={() => {
-                if (!p.selecting) p.onLayout("list");
-                p.onSelecting(!p.selecting);
-              }}
-            >
-              {p.selecting ? "Done selecting" : "Select tasks"}
-            </button>
-          )}
           <button
             className="secondary compact"
             onClick={() => p.createReminder()}
@@ -333,37 +258,6 @@ export function Workspace(p: Props) {
           </button>
         </div></details>
       </div>}
-      {p.selecting && !p.calendar && (
-        <div className="bulk-toolbar">
-          <label>
-            <input
-              type="checkbox"
-              aria-label="Select visible tasks"
-              checked={
-                !!tasks.length &&
-                tasks.slice(0, 100).every((t) => p.selectedIds.includes(t.id))
-              }
-              onChange={(e) =>
-                p.onSelection(
-                  e.target.checked ? tasks.slice(0, 100).map((t) => t.id) : [],
-                )
-              }
-            />
-            Select visible tasks
-          </label>
-          <span>{p.selectedIds.length} selected</span>
-          <button
-            className="secondary compact"
-            disabled={!p.selectedIds.length || p.busy}
-            onClick={p.onBulk}
-          >
-            Edit selected
-          </button>
-          {tasks.length > 100 && (
-            <small>Select up to 100 tasks at a time.</small>
-          )}
-        </div>
-      )}
       {p.calendar ? (
         <CalendarView
           day={p.day}
@@ -394,104 +288,9 @@ export function Workspace(p: Props) {
           onRetry={() => setRetry((n) => n + 1)}
           mutate={p.mutate}
         />
-      ) : p.layout === "board" && p.kind !== "reminder" ? (
-        <TaskBoard
-          tasks={tasks}
-          allTasks={p.tasks}
-          busy={p.busy}
-          group={p.group}
-          onOpen={p.onTask}
-          highlight={p.highlight}
-          onMove={(task, key) =>
-            p.mutate(
-              "task.update",
-              {
-                task_id: task.id,
-                expected_revision: task.revision,
-                ...(p.group === "status"
-                  ? { status: key }
-                  : p.group === "project"
-                    ? { project_id: key || null }
-                    : { assignee_id: key }),
-              },
-              "Task moved",
-            )
-          }
-          onStatus={(task, status) =>
-            p.mutate(
-              "task.update",
-              { task_id: task.id, expected_revision: task.revision, status },
-              "Task status updated",
-            )
-          }
-        />
-      ) : p.layout === "timeline" && p.kind !== "reminder" ? (
-        <Timeline
-          items={tasks.map((t) => ({
-            id: t.id,
-            title: t.title,
-            start: t.planned_date ?? null,
-            end: t.due_date,
-            subtitle: t.project ?? t.status.replaceAll("_", " "),
-          }))}
-          start={p.timelineDate}
-          span={p.timelineSpan}
-          onStart={p.onTimelineDate}
-          onSpan={p.onTimelineSpan}
-          today={p.today}
-          onOpen={(id) => {
-            const task = tasks.find((t) => t.id === id);
-            if (task) p.onTask(task);
-          }}
-        />
       ) : (
         <>
-          {p.kind !== "reminder" &&
-            tasks.map((task) => (
-              <div className="work-item" key={task.id}>
-                {task.parent_task_id && (
-                  <button
-                    className="parent-link text-button"
-                    onClick={() => {
-                      const parent = p.tasks.find(
-                        (t) => t.id === task.parent_task_id,
-                      );
-                      if (parent) p.onTask(parent);
-                    }}
-                  >
-                    ↳{" "}
-                    {p.tasks.find((t) => t.id === task.parent_task_id)?.title ??
-                      "Parent task"}
-                  </button>
-                )}
-                <TaskRow
-                  task={task}
-                  selected={p.selectedIds.includes(task.id)}
-                  onSelect={
-                    p.selecting
-                      ? () =>
-                          p.onSelection(
-                            p.selectedIds.includes(task.id)
-                              ? p.selectedIds.filter((id) => id !== task.id)
-                              : [...p.selectedIds, task.id].slice(0, 100),
-                          )
-                      : undefined
-                  }
-                  today={p.today}
-                  busy={p.busy}
-                  onToggle={() => p.toggle(task)}
-                  onOpen={() => p.onTask(task)}
-                />
-                {p.schedules
-                  .filter(
-                    (s) =>
-                      s.task_id === task.id &&
-                      matchesStatus(s.status, p.status),
-                  )
-                  .map((s) => reminderRow(s, true))}
-              </div>
-            ))}
-          {p.kind !== "task" && reminders.map((s) => reminderRow(s))}
+          {reminders.map((s) => reminderRow(s))}
 
           {!visible.length && (
             <div className="empty-state">

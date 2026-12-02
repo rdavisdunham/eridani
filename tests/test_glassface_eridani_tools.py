@@ -27,7 +27,7 @@ def _fake_db_scope(monkeypatch, db_obj):
 
 
 def test_eridani_today_aggregates_tasks_boxes_calendar_and_needs_you(monkeypatch):
-    today_date = date.today()
+    today_date = datetime.now(et.zone("America/Chicago")).date()
     t_overdue = SimpleNamespace(
         id="t-over",
         title="Pay electric bill",

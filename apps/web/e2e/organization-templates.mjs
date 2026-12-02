@@ -13,7 +13,8 @@ try{
  const mk=(type_id,title,parent,extra={})=>cmd("record.create",{type_id,title,schema_revision:rev,...(parent?{parent_id:parent.id}:{}),...extra});
  const acme=await mk("client","Template client Acme"),beacon=await mk("client","Template client Beacon");
  const source=await mk("project","Acme onboarding",acme,{body:"## Goals"});
- for(const title of ["Contract","Access","Kickoff","Discovery"])await mk("task",title,source,{values:{due_date:"2026-12-01"}});
+ const futureDue=new Date(Date.now()+30*864e5).toISOString().slice(0,10);
+ for(const title of ["Contract","Access","Kickoff","Discovery"])await mk("task",title,source,{values:{due_date:futureDue}});
  // Save as template from the record's detail card; deadlines stay behind.
  await ui("ui_records",{record_id:source.id,open_details:true});
  const card=page.getByRole("dialog",{name:T.project.name+" details"});

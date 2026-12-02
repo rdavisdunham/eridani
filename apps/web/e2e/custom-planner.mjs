@@ -12,7 +12,7 @@ try{
  await page.goto(base);await page.getByLabel("Pairing code").fill("planner-fixture");await page.locator(".login-card button.primary").click();await expect(page.getByRole("region",{name:"Today",exact:true})).toBeVisible();
  const client=await cmd("record.create",{type_id:"client",title:"ABC",schema_revision:1});
  const project=await cmd("record.create",{type_id:"project",title:"Transcript Intelligence",parent_id:client.id,schema_revision:1,values:{start_date:day(1),target_date:day(8)}});
- const task=await cmd("record.create",{type_id:"task",title:"Finish the central docs",parent_id:project.id,schema_revision:1,values:{due_date:"2027-01-01",due_time:"09:00",due_timezone:"America/Chicago"}});
+ const task=await cmd("record.create",{type_id:"task",title:"Finish the central docs",parent_id:project.id,schema_revision:1,values:{due_date:day(30),due_time:"09:00",due_timezone:"America/Chicago"}});
  await ui("ui_records",{type_id:"task",layout:"board"});await expect(page.getByRole("button",{name:"Finish the central docs",exact:true})).toBeVisible();
  await page.getByRole("button",{name:"Finish the central docs",exact:true}).click();await expect(page.getByRole("dialog",{name:"Task details"})).toBeVisible();
  await page.getByLabel("Record title").fill("Finish and publish the central docs");await page.getByLabel("Record content").click();await expect.poll(async()=>(await request("/structure/records/"+task.id)).title).toBe("Finish and publish the central docs");

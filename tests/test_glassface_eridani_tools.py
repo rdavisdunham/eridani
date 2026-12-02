@@ -27,7 +27,7 @@ def _fake_db_scope(monkeypatch, db_obj):
 
 
 def test_eridani_today_aggregates_tasks_boxes_calendar_and_needs_you(monkeypatch):
-    today_date = date.today()
+    today_date = datetime.now(et.zone("America/Chicago")).date()
     t_overdue = SimpleNamespace(
         id="t-over",
         title="Pay electric bill",
@@ -285,10 +285,142 @@ def test_eridani_control_run_pause_resume_and_confirmed_stop_approve(monkeypatch
     stop_go = asyncio.run(sess.invoke("eridani_control_run", {"action": "stop", "target": "run-999", "confirmed": True}))
     assert stop_go["ok"] is True
     assert calls[-1] == ("stop", "run-999", "interrupt", "glass_voice")
+    assert sess.pop_resolved_run_ids() == ["run-999"]
 
-    # Approve requires confirmation
+    # Approve requires confirmation (preview does not emit resolved run id)
     ap_prev = asyncio.run(sess.invoke("eridani_control_run", {"action": "approve", "confirmed": False}))
     assert ap_prev["ok"] is True and "CONFIRMATION REQUIRED" in ap_prev["result"]
+    assert sess.pop_resolved_run_ids() == []
     ap_go = asyncio.run(sess.invoke("eridani_control_run", {"action": "approve", "target": "run-999", "confirmed": True}))
     assert ap_go["ok"] is True
     assert calls[-1] == ("approve", "run-999", 7, "glass_voice")
+    assert sess.pop_resolved_run_ids() == ["run-999"]
+
+
+def test_eridani_run_monitor_baselines_emits_transitions_and_resolves_alert_pronoun(monkeypatch):
+    tasks = {
+        "t-old": SimpleNamespace(id="t-old", title="Existing waiting task"),
+        "t-new": SimpleNamespace(id="t-new", title="Layer 5b alerts"),
+        "t-done": SimpleNamespace(id="t-done", title="Finish docs"),
+        "t-stop": SimpleNamespace(id="t-stop", title="Manual stop"),
+    }
+    run_old = SimpleNamespace(
+        id="run-old",
+        task_id="t-old",
+        state="needs_you",
+        state_reason="brainstorm",
+        state_revision=1,
+        plan_revision=0,
+        branch="feat/old",
+        summary="Already waiting before call started.",
+    )
+    run_new = SimpleNamespace(
+        id="run-new",
+        task_id="t-new",
+        state="executing",
+        state_reason="start",
+        state_revision=1,
+        plan_revision=1,
+        branch="feat/l5b",
+        summary="Working on alerts.",
+    )
+    state_holder = {"active": [run_old, run_new], "recent": [], "questions": {}, "interviews": {}}
+
+    class FakeDB:
+        def scalars(self, q):
+            sql = str(q)
+            if "NOT IN" in sql or "not_in" in sql.lower() or "finished_at" not in sql:
+                return list(state_holder["active"])
+            return list(state_holder["recent"])
+
+        def scalar(self, _q):
+            return None
+
+        def get(self, model, key):
+            if model is et.Task:
+                return tasks.get(key)
+            return None
+
+    _fake_db_scope(monkeypatch, FakeDB())
+    monkeypatch.setattr(run_coordinator, "open_questions", lambda _db, r: state_holder["questions"].get(r.id, []))
+    monkeypatch.setattr(run_coordinator, "open_interview", lambda _db, r: state_holder["interviews"].get(r.id))
+    monkeypatch.setattr(run_coordinator, "frozen", lambda _db, _r: SimpleNamespace(title="Unified alert plan"))
+    monkeypatch.setattr(agent_control, "judge_summary", lambda _db, _r: {"summary": "All 4 checks passed."})
+
+    sess = et.EridaniToolSession("bot-glass-1")
+
+    # Baseline suppresses pre-existing waiting run_old
+    asyncio.run(sess.baseline_runs())
+    assert asyncio.run(sess.poll_run_events()) == []
+
+    # 1. Open question on run_new emits run_question once
+    state_holder["questions"]["run-new"] = [
+        SimpleNamespace(
+            id="q-42",
+            items=[{"id": "i1", "text": "Use unified queue?", "choices": [{"id": "c1", "label": "Yes"}, {"id": "c2", "label": "No"}]}],
+        )
+    ]
+    evs = asyncio.run(sess.poll_run_events())
+    assert len(evs) == 1
+    assert evs[0]["kind"] == "run_question"
+    assert evs[0]["run_id"] == "run-new"
+    assert evs[0]["label"] == "Layer 5b alerts"
+    assert "Use unified queue?" in evs[0]["question"]
+    assert asyncio.run(sess.poll_run_events()) == []
+
+    # Answering via pronoun 'it' resolves unambiguously to alerted run_new despite 2 active runs
+    answered = []
+    monkeypatch.setattr(
+        agent_control,
+        "answer_question",
+        lambda _db, _o, qid, body, *, actor: answered.append((qid, body.answers[0].text, actor.reason)) or {},
+    )
+    sess.note_alert_run("run-new")
+    ans_res = asyncio.run(sess.invoke("eridani_control_run", {"action": "answer", "target": "it", "text": "Yes"}))
+    assert ans_res["ok"] is True
+    assert answered == [("q-42", "Yes", "glass_voice")]
+    assert sess.pop_resolved_run_ids() == ["run-new"]
+
+    # 2. Plan approval transition emits run_plan_review
+    state_holder["questions"].clear()
+    run_new.state = "needs_you"
+    run_new.state_reason = "plan_approval"
+    run_new.state_revision = 2
+    evs = asyncio.run(sess.poll_run_events())
+    assert len(evs) == 1
+    assert evs[0]["kind"] == "run_plan_review"
+    assert evs[0]["summary"] == "Unified alert plan"
+
+    # 3. Awaiting approval transition emits run_approval
+    run_new.state = "awaiting_approval"
+    run_new.state_reason = "judge_met"
+    run_new.state_revision = 3
+    evs = asyncio.run(sess.poll_run_events())
+    assert len(evs) == 1
+    assert evs[0]["kind"] == "run_approval"
+    assert "All 4 checks passed." in evs[0]["summary"]
+
+    # 4. Terminal completed emits run_finished; manual stopped is suppressed
+    state_holder["recent"] = [
+        SimpleNamespace(
+            id="run-done",
+            task_id="t-done",
+            state="completed",
+            state_reason="merged",
+            state_revision=5,
+            summary="Merged PR #310.",
+        ),
+        SimpleNamespace(
+            id="run-stop",
+            task_id="t-stop",
+            state="stopped",
+            state_reason="paused",
+            state_revision=2,
+            summary="Stopped by user.",
+        ),
+    ]
+    evs = asyncio.run(sess.poll_run_events())
+    assert len(evs) == 1
+    assert evs[0]["kind"] == "run_finished"
+    assert evs[0]["run_id"] == "run-done"
+    assert "Merged PR #310." in evs[0]["summary"]

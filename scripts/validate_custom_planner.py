@@ -1,5 +1,6 @@
 """Exercise planner controls and compact views in a disposable database with synthetic credentials."""
 
+import argparse
 import os
 import socket
 import subprocess
@@ -19,7 +20,24 @@ from sqlalchemy.engine import make_url
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _parse_shard(spec: str | None) -> tuple[int, int] | None:
+    """Parse a 1-indexed '--shard INDEX/TOTAL' specification."""
+    if spec is None:
+        return None
+    parts = spec.split("/", 1)
+    if len(parts) != 2:
+        raise ValueError(f"Invalid --shard {spec!r}; expected INDEX/TOTAL (e.g. 1/2)")
+    index, total = int(parts[0]), int(parts[1])
+    if total < 1 or not (1 <= index <= total):
+        raise ValueError(f"Invalid --shard {spec!r}; expected 1 <= INDEX <= TOTAL")
+    return index, total
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--shard", help="Optional 1-indexed shard spec (e.g. 1/2) to run a subset of fixtures")
+    args = parser.parse_args()
+    shard = _parse_shard(args.shard)
     original = get_settings().database_url
     supplied = os.environ.get("ERIDANI_EVAL_OWNED_DB")
     if supplied:
@@ -82,6 +100,9 @@ def main():
             else:
                 raise RuntimeError("Isolated API did not become ready")
             fixtures = ("custom-planner.mjs", "batch-b.mjs", "shell-navigation.mjs", "chat-activity.mjs", "semantic-search.mjs", "note-lists.mjs", "usage-report.mjs", "batch-c.mjs", "organization.mjs", "organization-atlas.mjs", "organization-templates.mjs", "questions.mjs", "needs-you.mjs", "organization-reviews.mjs", "task-archive.mjs", "today-boxes.mjs")
+            if shard is not None:
+                index, total = shard
+                fixtures = fixtures[index - 1 :: total]
             for fixture in fixtures:
                 if os.environ.get("JARVIS_BROWSER_FIXTURE") and fixture not in os.environ["JARVIS_BROWSER_FIXTURE"].split(","):
                     continue

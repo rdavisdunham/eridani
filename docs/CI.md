@@ -6,18 +6,16 @@ runs. It must be pushed with the configurable planner implementation, including
 
 For agent runs, a green result on the pull request is the final verification: see [how an agent run is verified](RUN_VERIFICATION.md).
 
-Three independent Linux jobs:
+Three independent Linux verification jobs plus a Docker smoke job, gated on PRs by a fast `changes` path classifier (pushes to `main` and manual runs always run everything):
 
+- **Detect changed paths (`changes`):** Classifies the PR diff so unrelated jobs are skipped while keeping all required check contexts reported via `needs: changes`.
 - **Backend and migrations:** install the locked Python environment; check
   Python correctness; upgrade an empty PostgreSQL database; check Alembic/model
-  agreement; run the complete backend regression suite.
-- **Frontend and browser:** install locked Node/Python dependencies; run frontend
-  tests; type-check/build; install Chromium; run desktop/mobile planner acceptance
-  against a disposable database and the synthetic API fixture.
-- **Security audit:** `pip-audit` over the full locked Python environment
-  (`uv export --all-groups` with `UV_LOCKED`, hashed, blocking); `npm audit --audit-level=high
-  --omit=dev` for `apps/web` (blocking; clean as of 2026-10-02); and a gitleaks secret
-  scan over full history (blocking). All actions are pinned to release commit SHAs.
+  agreement; run the backend regression suite in parallel (`pytest -n 4 --dist loadscope`, skipping heavy release/context migration tests unless migrations or models changed; on frontend/doc-contract-only PRs, runs `tests/test_drift_guards.py` alone).
+- **Frontend and browser:** install locked Node dependencies; run frontend
+  tests and type-check/build; when UI/API/validator code changed, cache Playwright Chromium and run the 4 desktop/mobile browser acceptance shards (`validate_custom_planner.py --shard 1/2`, `2/2`, `validate_google_rsvp.py`, `validate_durable_runs.py`) in parallel.
+- **Production container:** builds `Dockerfile.upgrade` and verifies packaged imports and web assets when Docker, build, or lockfiles changed.
+- **Security audit:** always runs the `gitleaks` secret scan; runs `pip-audit` (`uv export --all-groups`) and `npm audit --audit-level=high --omit=dev` whenever `pyproject.toml`, `uv.lock`, or `apps/web/package*.json` changed. All actions are pinned to release commit SHAs.
 
 The backend job also enforces an **eval coverage ratchet**: `runner coverage --baseline
 evals/app/automation-coverage.json` exits non-zero if the total or any feature's

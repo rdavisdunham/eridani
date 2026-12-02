@@ -46,6 +46,8 @@ def test_database():
     os.environ["JARVIS_COST_TRACKING_ENABLED"] = "true"
     os.environ["JARVIS_OWNER_TOKEN"] = "test-owner-token"
     os.environ["JARVIS_ORIGIN"] = "http://testserver"
+    os.environ.setdefault("JARVIS_DATABASE_POOL_SIZE", "4")
+    os.environ.setdefault("JARVIS_DATABASE_MAX_OVERFLOW", "4")
     get_settings.cache_clear()
     engine.cache_clear()
     # Context tables use pgvector columns; production and CI images ship the extension.
@@ -62,11 +64,26 @@ def test_database():
     get_settings.cache_clear()
 
 
+_CLEAN_SQL_CACHE: tuple[int, str, str] | None = None
+
+
+def _clean_sql() -> str:
+    """Build and cache a single multi-statement DELETE string across all model tables."""
+    global _CLEAN_SQL_CACHE
+    eng = engine()
+    tables = Base.metadata.sorted_tables
+    if _CLEAN_SQL_CACHE is not None and _CLEAN_SQL_CACHE[:2] == (len(tables), eng.dialect.name):
+        return _CLEAN_SQL_CACHE[2]
+    preparer = eng.dialect.identifier_preparer
+    sql = "; ".join(f"DELETE FROM {preparer.format_table(table)}" for table in reversed(tables))
+    _CLEAN_SQL_CACHE = (len(tables), eng.dialect.name, sql)
+    return sql
+
+
 @pytest.fixture(autouse=True)
 def clean_database(test_database):
     with engine().begin() as connection:
-        for table in reversed(Base.metadata.sorted_tables):
-            connection.execute(table.delete())
+        connection.exec_driver_sql(_clean_sql())
 
 
 @pytest.fixture

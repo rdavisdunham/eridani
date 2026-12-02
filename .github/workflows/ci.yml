@@ -22,8 +22,79 @@ env:
   UV_LOCKED: "true"
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      backend_full: ${{ steps.filter.outputs.backend_full }}
+      backend_drift: ${{ steps.filter.outputs.backend_drift }}
+      migrations: ${{ steps.filter.outputs.migrations }}
+      frontend_unit: ${{ steps.filter.outputs.frontend_unit }}
+      browser: ${{ steps.filter.outputs.browser }}
+      deps: ${{ steps.filter.outputs.deps }}
+      container: ${{ steps.filter.outputs.container }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Classify changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          emit_all() {
+            local val="$1"
+            for k in backend_full backend_drift migrations frontend_unit browser deps container; do
+              echo "$k=$val" >> "$GITHUB_OUTPUT"
+            done
+          }
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "Event is $EVENT_NAME; enabling full CI."
+            emit_all true
+            exit 0
+          fi
+          if ! FILES=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" 2>/dev/null || git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null); then
+            echo "Could not compute git diff; enabling full CI as fallback."
+            emit_all true
+            exit 0
+          fi
+          if [ -z "$FILES" ]; then
+            echo "Diff was empty; enabling full CI as fallback."
+            emit_all true
+            exit 0
+          fi
+          echo "Changed files:"
+          printf '%s\n' "$FILES"
+          has() {
+            printf '%s\n' "$FILES" | grep -Eq "$1" && echo true || echo false
+          }
+          backend_full=$(has '^(apps/api/|alembic/|alembic\.ini$|tests/|evals/|scripts/|pyproject\.toml$|uv\.lock$|\.github/workflows/ci\.yml$)')
+          backend_drift=$(has '^(apps/web/src/|docs/(EXTERNAL_AGENTS|AGENT_CONTROL|ADDING_FEATURES)\.md$)')
+          migrations=$(has '^(alembic/|alembic\.ini$|apps/api/jarvis/(models|session_models)\.py$|apps/api/jarvis/context/models\.py$|tests/test_release_migrations\.py$|tests/context/test_migrations\.py$|\.github/workflows/ci\.yml$)')
+          frontend_unit=$(has '^(apps/web/|\.github/workflows/ci\.yml$)')
+          browser=$(has '^(apps/web/|apps/api/jarvis/(api|domain|today|access)\.py$|apps/api/jarvis/.*_routes\.py$|scripts/validate_(custom_planner|google_rsvp|durable_runs)\.py$|tests/fixtures/|\.github/workflows/ci\.yml$)')
+          deps=$(has '^(pyproject\.toml$|uv\.lock$|apps/web/package(-lock)?\.json$|\.github/workflows/ci\.yml$)')
+          container=$(has '^(Dockerfile\.upgrade$|compose\.upgrade\.yml$|pyproject\.toml$|uv\.lock$|apps/web/package(-lock)?\.json$|apps/web/vite\.config\.|\.github/workflows/ci\.yml$)')
+          {
+            echo "backend_full=$backend_full"
+            echo "backend_drift=$backend_drift"
+            echo "migrations=$migrations"
+            echo "frontend_unit=$frontend_unit"
+            echo "browser=$browser"
+            echo "deps=$deps"
+            echo "container=$container"
+          } | tee -a "$GITHUB_OUTPUT"
+
   container:
     name: Production container
+    needs: changes
+    if: needs.changes.outputs.container == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -43,6 +114,8 @@ jobs:
 
   backend:
     name: Backend and migrations
+    needs: changes
+    if: needs.changes.outputs.backend_full == 'true' || needs.changes.outputs.backend_drift == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -73,8 +146,10 @@ jobs:
       - name: Install locked Python dependencies
         run: uv sync --locked --group dev
       - name: Check Python correctness
+        if: needs.changes.outputs.backend_full == 'true'
         run: uv run --no-sync ruff check --select E9,F63,F7,F82,F811 apps/api/jarvis tests scripts/validate_custom_planner.py scripts/validate_google_rsvp.py scripts/validate_durable_runs.py tests/fixtures/durable_runs_acceptance.py
       - name: Validate app eval catalog and graders (no paid inference)
+        if: needs.changes.outputs.backend_full == 'true'
         run: |
           uv run --no-sync ruff check --select E9,F63,F7,F82,F811 scripts/app_eval evals
           uv run --no-sync python -m scripts.app_eval.runner validate
@@ -83,11 +158,24 @@ jobs:
           uv run --no-sync python -m scripts.app_eval.runner coverage --output artifacts/ci/eval-coverage.json --baseline evals/app/automation-coverage.json
           uv run --no-sync python -m pytest -q evals --tb=short
       - name: Apply migrations to an empty database
+        if: needs.changes.outputs.backend_full == 'true'
         run: uv run --no-sync alembic upgrade head
       - name: Check migration/model agreement
+        if: needs.changes.outputs.backend_full == 'true'
         run: uv run --no-sync alembic check
+      - name: Run backend drift guards (frontend or doc-contract PR)
+        if: needs.changes.outputs.backend_full != 'true' && needs.changes.outputs.backend_drift == 'true'
+        run: uv run --no-sync pytest -q --tb=short tests/test_drift_guards.py
       - name: Run backend regression suite
-        run: uv run --no-sync pytest -q --tb=short --durations=15 --junitxml=artifacts/ci/backend.xml
+        if: needs.changes.outputs.backend_full == 'true'
+        env:
+          MIGRATIONS: ${{ needs.changes.outputs.migrations }}
+        run: |
+          IGNORE_ARGS=()
+          if [ "$MIGRATIONS" != "true" ]; then
+            IGNORE_ARGS+=(--ignore=tests/test_release_migrations.py --ignore=tests/context/test_migrations.py)
+          fi
+          uv run --no-sync pytest -n 4 --dist loadscope "${IGNORE_ARGS[@]}" -q --tb=short --durations=15 --junitxml=artifacts/ci/backend.xml
       - name: Keep failed test report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -99,6 +187,8 @@ jobs:
 
   web:
     name: Frontend and browser
+    needs: changes
+    if: needs.changes.outputs.frontend_unit == 'true' || needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -125,33 +215,71 @@ jobs:
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: needs.changes.outputs.browser == 'true'
         with:
           version: "0.11.16"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - name: Install locked dependencies
-        run: |
-          uv sync --locked --group dev
-          npm ci --prefix apps/web --no-audit --no-fund
+      - name: Install locked Node dependencies
+        run: npm ci --prefix apps/web --no-audit --no-fund
+      - name: Install locked Python dependencies
+        if: needs.changes.outputs.browser == 'true'
+        run: uv sync --locked --group dev
       - name: Run frontend tests
         working-directory: apps/web
         run: npm test
       - name: Type-check and build frontend
         working-directory: apps/web
         run: npm run build
+      - name: Cache Playwright browsers
+        if: needs.changes.outputs.browser == 'true'
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('apps/web/package-lock.json') }}
       - name: Install Chromium
+        if: needs.changes.outputs.browser == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: apps/web
         run: npx --no-install playwright install --with-deps chromium
+      - name: Install Chromium OS dependencies
+        if: needs.changes.outputs.browser == 'true' && steps.playwright-cache.outputs.cache-hit == 'true'
+        working-directory: apps/web
+        run: npx --no-install playwright install-deps chromium
       - name: Run isolated desktop/mobile browser acceptance
+        if: needs.changes.outputs.browser == 'true'
         env:
           PYTHONPATH: apps/api
           JARVIS_WORKER_ENABLED: "false"
           JARVIS_EXTERNAL_SERVICES_ENABLED: "false"
         run: |
-          uv run --no-sync python scripts/validate_custom_planner.py
-          uv run --no-sync python scripts/validate_google_rsvp.py
-          uv run --no-sync python scripts/validate_durable_runs.py
+          uv run --no-sync python -c '
+          import subprocess, sys, time
+          shards = [
+              ("custom_planner_1", ["uv", "run", "--no-sync", "python", "scripts/validate_custom_planner.py", "--shard", "1/2"]),
+              ("custom_planner_2", ["uv", "run", "--no-sync", "python", "scripts/validate_custom_planner.py", "--shard", "2/2"]),
+              ("google_rsvp", ["uv", "run", "--no-sync", "python", "scripts/validate_google_rsvp.py"]),
+              ("durable_runs", ["uv", "run", "--no-sync", "python", "scripts/validate_durable_runs.py"]),
+          ]
+          procs = []
+          for name, cmd in shards:
+              log = open(f"/tmp/browser-{name}.log", "w+")
+              procs.append((name, subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT), log, time.monotonic()))
+          failed = False
+          for name, proc, log, started in procs:
+              rc = proc.wait()
+              elapsed = time.monotonic() - started
+              status = "PASS" if rc == 0 else f"FAIL ({rc})"
+              print(f"[{name}] {status} in {elapsed:.1f}s", flush=True)
+              if rc != 0:
+                  failed = True
+                  log.seek(0)
+                  print(f"--- {name} log ---\n{log.read()}\n--- end {name} ---", file=sys.stderr, flush=True)
+              log.close()
+          if failed:
+              sys.exit(1)
+          '
       - name: Keep failed browser artifacts
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -174,6 +302,7 @@ jobs:
 
   security:
     name: Security audit
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -183,20 +312,24 @@ jobs:
           # Full history so gitleaks scans every commit, not just the merge ref.
           fetch-depth: 0
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        if: needs.changes.outputs.deps == 'true'
         with:
           version: "0.11.16"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: uv.lock
       - name: Audit locked Python dependencies (pip-audit)
+        if: needs.changes.outputs.deps == 'true'
         run: |
           mkdir -p artifacts/ci
           uv export --all-groups --no-emit-project --format requirements-txt > artifacts/ci/requirements-audit.txt
           uvx pip-audit==2.9.0 --disable-pip --progress-spinner off -r artifacts/ci/requirements-audit.txt
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: needs.changes.outputs.deps == 'true'
         with:
           node-version: "22"
       - name: Audit production npm dependencies
+        if: needs.changes.outputs.deps == 'true'
         working-directory: apps/web
         run: npm audit --audit-level=high --omit=dev
       - name: Scan for committed secrets (gitleaks)

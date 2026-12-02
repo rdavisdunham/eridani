@@ -1,4 +1,5 @@
 import copy
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -904,8 +905,7 @@ def test_apply_remote_skips_missing_task(linear):
     tid, _ = imported()
     with session_scope() as db:
         conn = db.get(LinearConnection, "davin")
-        link = db.scalar(select(LinearIssue))
-        db.delete(db.get(Task, tid))
-        db.flush()
-        sync.apply_remote(db, conn, link, {**linear.rows["remote"], "title": "After delete"}, force=True)
+        missing_link = SimpleNamespace(task_id=str(uuid4()), snapshot={})
+        assert sync.apply_remote(db, conn, missing_link, {**linear.rows["remote"], "title": "After delete"}, force=True) is None
+        assert db.get(Task, tid).title == "Shared task"
 

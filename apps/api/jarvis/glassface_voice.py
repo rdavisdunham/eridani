@@ -53,6 +53,11 @@ router = APIRouter()
 VOICE_SECONDS = 1800  # 30-minute session lease; Glass can reconnect seamlessly afterward.
 HANDSHAKE_LIMIT = 32
 TOOL_TIMEOUT_SECONDS = 12.0
+TOOL_TIMEOUT_OVERRIDES: dict[str, float] = {
+    "start_terminal": 20.0,
+    "send_terminal_message": 18.0,
+    "close_terminal": 16.0,
+}
 handshakes: set[object] = set()
 active_peers: dict[str, WebSocket] = {}
 
@@ -1194,9 +1199,10 @@ class PendingTools:
         self._waiters[cid] = fut
         try:
             await send_peer_json({"type": "tool", "id": cid, "name": name, "args": args})
-            return await asyncio.wait_for(fut, TOOL_TIMEOUT_SECONDS)
+            timeout = TOOL_TIMEOUT_OVERRIDES.get(name, TOOL_TIMEOUT_SECONDS)
+            return await asyncio.wait_for(fut, timeout)
         except TimeoutError:
-            return {"ok": False, "result": "Glass did not respond to the tool request in time."}
+            return {"ok": False, "result": f"Glass did not respond to {name} in time."}
         finally:
             self._waiters.pop(cid, None)
 

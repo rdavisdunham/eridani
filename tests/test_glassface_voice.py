@@ -1609,3 +1609,42 @@ def test_bridge_gpt_proactive_eridani_run_event_updates_screen_and_resolves():
         await task
 
     asyncio.run(run())
+
+
+def test_pending_tools_timeout_overrides_and_cancel_all(monkeypatch):
+    async def run():
+        seen_timeouts: list[float] = []
+        original_wait_for = asyncio.wait_for
+
+        async def fake_wait_for(coro, timeout):
+            seen_timeouts.append(timeout)
+            return await original_wait_for(coro, 0.01)
+
+        monkeypatch.setattr(gv.asyncio, "wait_for", fake_wait_for)
+        sent: list[dict] = []
+
+        async def send_peer_json(payload: dict) -> None:
+            sent.append(payload)
+
+        pending = gv.PendingTools({"start_terminal", "list_terminals"})
+        res_start = await pending.invoke(send_peer_json, "start_terminal", {"folder": "jarvis"})
+        assert res_start == {"ok": False, "result": "Glass did not respond to start_terminal in time."}
+        res_list = await pending.invoke(send_peer_json, "list_terminals", {})
+        assert res_list == {"ok": False, "result": "Glass did not respond to list_terminals in time."}
+        assert seen_timeouts == [20.0, 12.0]
+
+        # cancel_all cancels pending waiters immediately.
+        monkeypatch.undo()
+        cancel_task = asyncio.create_task(pending.invoke(send_peer_json, "list_terminals", {}, call_id="c-1"))
+        await asyncio.sleep(0.01)
+        assert "c-1" in pending._waiters
+        pending.cancel_all()
+        assert pending._waiters == {}
+        try:
+            await cancel_task
+        except asyncio.CancelledError:
+            pass
+        else:
+            raise AssertionError("Expected PendingTools.invoke to be cancelled by cancel_all()")
+
+    asyncio.run(run())

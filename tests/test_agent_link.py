@@ -511,7 +511,7 @@ def test_disabling_closes_a_connected_link(client):
 def test_enabling_mints_the_link_key_once(client):
     first = enable(client)
     assert first["enabled"] and first["token"].startswith("eri_bot_")
-    assert first["connect_command"] == "remotea eridani connect --url ws://testserver/api/v1/external/agents/link"
+    assert first["connect_command"] == "remotea login"
     assert set(first["key"]["scopes"]) == {"agents:control", "agents:session", "sessions:read", "sessions:write",
                                            "tasks:read", "records:read"}
     status = client.get("/api/v1/remotea/status").json()

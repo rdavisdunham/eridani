@@ -114,10 +114,13 @@ class OfflineProxy(LinkProxy):
 
 def setup_direct(stack, harness):
     eri = stack.eridani.start()
-    enabled = eri.post("/api/v1/remotea/enable")
+    from protocol_harness import pair_server
+
+    eri.post("/api/v1/remotea/enable")
+    paired = pair_server(eri.base, eri.get, eri.post, name="direct-delivery")
     stack.proxy = proxy = OfflineProxy(f"ws://127.0.0.1:{eri.port}/api/v1/external/agents/link").start()
-    stack.host = host = RemoteaHost(remotea_checkout(), stack.tmp, proxy.url, enabled["token"])
-    host.configure_mcp(enabled["setup_code"], eri.base)
+    stack.host = host = RemoteaHost(remotea_checkout(), stack.tmp, proxy.url, paired["link_key"])
+    host.configure_mcp(paired["mcp_key"], eri.base)
     provider = host.bin / harness
     provider_log = host.bin / "direct-provider.jsonl"
     control = host.bin / "control"

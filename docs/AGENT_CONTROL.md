@@ -154,21 +154,11 @@ Three things are needed on the desktop: the **link key**, the **MCP key** for th
 **execution target with a verify entry**. The first two arrive together in one **setup code**; the
 [setup page](#setup-readiness-e-q1) then walks what is still missing.
 
-### 0. The setup code (one click, task bbdb6440)
+### 0. Machine sign-in (`remotea login`)
 
-**Settings → Connections → remotea → Show remotea** (the first time) and **New setup code** mint both keys and
-show a one-time code with the instruction: run `remotea eridani setup` in WSL and paste the code when asked
-(or pipe it to `remotea eridani setup --code -`, which keeps it out of argv and shell history). The wizard
-proves the link key, writes `eridani-token` and `eridani.json`, saves the MCP key to
-`~/.config/remotea/eridani-mcp-token`, offers repositories as targets and prints its readiness table (remotea's
-`docs/remotea/eridani-link.md` § Setup).
-
-The code is `eridani-setup:1:` followed by the unpadded base64url of the JSON
-`{"url": "<Eridani origin>", "link_key": "eri_bot_…", "mcp_key": "eri_bot_…", "machine"?: "<name>"}`
-(`remotea_routes.setup_code`; remotea's `parseSetupCode` reads it). `url` is the public origin
-(`https://app.eridani.app`); the wizard derives the link URL and the MCP URL from it. `machine` is set only when
-`POST /setup-code` is given one. A code without `mcp_key` (from **New link key**) leaves the host's MCP key as it
-is.
+Pair servers with `remotea login` and desktop apps with **Sign in with Eridani** (device approval via
+`/api/v1/auth/device/{start,collect}`). Legacy one-time setup codes (`POST /api/v1/remotea/setup-code`,
+`eridani-setup:1:`, and `remotea eridani setup`) have been removed.
 
 - **The MCP key** is a bot key named `remotea MCP` (365 days) with exactly what remotea's `eridani-mcp.ts` tools
   need: `agents:session` (`task_plan`, `task_step`, `task_interview`, `submit_plan`), `tasks:write` and
@@ -180,7 +170,7 @@ is.
   `bot_credentials` keeps only their hash, and the audit line `remotea keys minted for owner …` (and
   `… revoked …` on disable) names credential ids, never a token or the code. Both keys appear in
   Settings → Connections → Connected agents with their creation, last use and revocation.
-- `GET /status` adds `mcp_key` (prefix, expiry, last use; never the token) and `setup_command`.
+- `GET /status` includes `mcp_key` (prefix, expiry, last use; never the token) and `connect_command` (`remotea login`).
 
 ### 1. The link key (remotea ↔ Eridani)
 
@@ -800,10 +790,9 @@ All under `/api/v1/remotea`, cookie auth:
 
 | Route | Gated | |
 |---|---|---|
-| `GET /status` | no | enabled, key, mcp_key, setup_command, hosts, connect line |
-| `POST /enable` `{rotate?}` | no | enable; `token` and `setup_code` in this response only (both keys the first time, the link key alone on rotate) |
+| `GET /status` | no | enabled, key, mcp_key, hosts, connect line (`remotea login`) |
+| `POST /enable` `{rotate?}` | no | enable remotea |
 | `POST /disable` | no | revokes the link key and the MCP key |
-| `POST /setup-code` `{machine?}` | yes | New setup code: replaces the link key and the MCP key; `token` and `setup_code` in this response only |
 | `GET /setup` | yes | the setup page: `{ready, hosts[], targets[], lines[]}` ([Setup readiness](#setup-readiness-e-q1)) |
 | `POST /targets/{key}/probe` | yes | one target's readiness (`key`: saved target id or `host:<host_id>:<host_target>`); from the last hello while remotea has no probe command (`source: "hello"`, `note`) |
 | `GET /sessions?limit=` | yes | host-reported sessions (live, plus those ended in the last 24 h) with host and the last turn (first 2,000 characters) |

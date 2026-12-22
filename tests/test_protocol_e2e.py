@@ -150,11 +150,13 @@ def stack(tmp_path, monkeypatch):
 def test_real_remotea_drives_a_run_through_the_real_eridani(stack):
     started = time.monotonic()
     eri = stack.eridani.start()
-    enabled = eri.post("/api/v1/remotea/enable")
-    token = enabled["token"]
+    from protocol_harness import pair_server
+
+    eri.post("/api/v1/remotea/enable")
+    paired = pair_server(eri.base, eri.get, eri.post, name="protocol-e2e")
     stack.proxy = proxy = LinkProxy(f"ws://127.0.0.1:{eri.port}{LINK_PATH}").start()
-    stack.host = host = RemoteaHost(remotea_checkout(), stack.tmp, proxy.url, token)
-    host.configure_mcp(enabled["setup_code"], eri.base)
+    stack.host = host = RemoteaHost(remotea_checkout(), stack.tmp, proxy.url, paired["link_key"])
+    host.configure_mcp(paired["mcp_key"], eri.base)
     host.start()
     update = os.environ.get("UPDATE_FIXTURES") == "1"
     try:

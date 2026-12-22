@@ -26,8 +26,6 @@ from .remotea_host_routes import (  # noqa: F401
     MCP_KEY_NAME,
     MCP_KEY_SCOPES,
     RECENT_EXIT_HOURS,
-    SETUP_CODE_PREFIX,
-    SETUP_COMMAND,
     AutoCompleteInput,
     EnableInput,
     MigrationSettings,
@@ -35,7 +33,6 @@ from .remotea_host_routes import (  # noqa: F401
     RetentionInput,
     RolePreferences,
     RouteLabelsInput,
-    SetupCodeInput,
     User,
     active_key,
     active_keys,
@@ -49,7 +46,6 @@ from .remotea_host_routes import (  # noqa: F401
     session_origin,
     session_runs,
     set_enabled,
-    setup_code,
     state,
 )
 from .remotea_run_routes import (  # noqa: F401
@@ -70,11 +66,6 @@ def status(user: User):
 @router.post("/enable")
 def enable(body: EnableInput, user: User):
     return host_routes.enable(body, user)
-
-
-@router.post("/setup-code")
-def new_setup_code(user: User, body: SetupCodeInput | None = None):
-    return host_routes.new_setup_code(user, body)
 
 
 @router.get("/setup")

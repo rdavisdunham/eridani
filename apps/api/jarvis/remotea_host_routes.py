@@ -1,7 +1,5 @@
 """Host, target, setup, settings, worktree, and diagnostics sub-router for remotea."""
 
-import base64
-import json
 import logging
 from datetime import timedelta
 from typing import Annotated
@@ -38,20 +36,12 @@ KEY_DAYS = 365
 # link, and the link key never gets tasks:write.
 MCP_KEY_NAME = "remotea MCP"
 MCP_KEY_SCOPES = ["agents:session", "tasks:write", "notes:write", "sessions:write"]
-SETUP_CODE_PREFIX = "eridani-setup:1:"
-SETUP_COMMAND = "remotea eridani setup"
 RECENT_EXIT_HOURS = 24
 
 
 class EnableInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     rotate: bool = False
-
-
-class SetupCodeInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    # Optional: the machine name remotea reports as (the wizard asks for it otherwise).
-    machine: str | None = Field(default=None, max_length=100, pattern=r"^[^\x00-\x1f]*$")
 
 
 class AutoCompleteInput(BaseModel):
@@ -128,24 +118,10 @@ def revoke(db, rows):
     return [row.id for row in rows]
 
 
-def setup_code(link_key, mcp_key=None, machine=None):
-    """`eridani-setup:1:` + unpadded base64url(JSON {url, link_key, mcp_key?, machine?}), what remotea's
-    `remotea eridani setup` accepts (remotea eridani-setup.ts parseSetupCode). `url` is Eridani's public origin,
-    which the wizard turns into the link URL and the MCP URL. A code without mcp_key keeps the host's current one."""
-    payload = {
-        "url": get_settings().origin.rstrip("/"),
-        "link_key": link_key,
-        **({"mcp_key": mcp_key} if mcp_key else {}),
-        **({"machine": machine} if machine else {}),
-    }
-    raw = json.dumps(payload, separators=(",", ":")).encode()
-    return SETUP_CODE_PREFIX + base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
-
-
-def mint(db, user, *, mcp=True, machine=None):
+def mint(db, user, *, mcp=True):
     """Mint a new link key and, with `mcp`, a new MCP key, revoking the ones they replace; return the link token
-    (`token`, as before) and the setup code carrying both. Both appear in this response only: bot_credentials
-    keeps their hash, and the log line names credential ids, never a token or a code."""
+    (`token`). Tokens appear in this response only: bot_credentials keeps their hash, and the log line names
+    credential ids, never a token."""
     tokens, revoked = {}, []
     for kind, name, scopes in (("link", KEY_NAME, KEY_SCOPES), ("mcp", MCP_KEY_NAME, MCP_KEY_SCOPES)):
         if kind == "mcp" and not mcp:
@@ -161,7 +137,6 @@ def mint(db, user, *, mcp=True, machine=None):
     )
     return {
         "token": tokens["link"]["token"],
-        "setup_code": setup_code(tokens["link"]["token"], tokens["mcp"]["token"] if mcp else None, machine),
     }
 
 
@@ -176,12 +151,11 @@ def state(db, user):
         "planner_model": control.planner_preference(db, user.owner_id),
         "retention_days": retention.window(db, user.owner_id).days,
         "key": bot_access.public(key) if key else None,
-        # The MCP key the last setup code carried (its prefix and expiry; never the token).
+        # The MCP key issued during pairing (its prefix and expiry; never the token).
         "mcp_key": bot_access.public(mcp) if (mcp := active_key(db, user, MCP_KEY_NAME)) else None,
-        "setup_command": SETUP_COMMAND,
         "hosts": [agent_link.public_host(h) for h in hosts],
         "link_url": link_url(),
-        "connect_command": "remotea eridani connect --url " + link_url(),
+        "connect_command": "remotea login",
     }
 
 
@@ -282,24 +256,13 @@ def status(user: User):
 
 
 def enable(body: EnableInput, user: User):
-    """Turn remotea on. The first time (no active link key) it mints the link key and the MCP key and returns both
-    in a setup code; `rotate` (New link key) replaces only the link key, and its code carries no MCP key, so the
-    host keeps the one it has. Enabling again with a live key mints nothing. Tokens and the code appear in this
-    response only."""
+    """Turn remotea on. Pairs machines via `remotea login` (device approval)."""
     with session_scope() as db:
         owner_only(db, user)
         fresh = active_key(db, user) is None
-        minted = mint(db, user, mcp=fresh) if fresh or body.rotate else {"token": None, "setup_code": None}
+        minted = mint(db, user, mcp=fresh) if fresh or body.rotate else {"token": None}
         set_enabled(db, user.owner_id, True)
         return {**state(db, user), **minted}
-
-
-def new_setup_code(user: User, body: SetupCodeInput | None = None):
-    """New setup code: replace the link key and the MCP key (revoking the earlier ones) and return the one-time code
-    for `remotea eridani setup`."""
-    with session_scope() as db:
-        gated(db, user)
-        return {**state(db, user), **mint(db, user, machine=(body.machine if body else None) or None)}
 
 
 def setup(user: User):
@@ -650,7 +613,6 @@ def dismiss_wanted(wanted_id: UUID, user: User):
 HOST_ROUTE_SPECS = (
     ("/status", ["GET"], status),
     ("/enable", ["POST"], enable),
-    ("/setup-code", ["POST"], new_setup_code),
     ("/setup", ["GET"], setup),
     ("/targets/{key}/probe", ["POST"], probe_target),
     ("/disable", ["POST"], disable),

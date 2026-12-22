@@ -28,8 +28,7 @@ export type SetupTarget = {
 export type SetupReport = { ready: boolean; hosts: SetupHost[]; targets: SetupTarget[]; lines: string[] };
 export type ProbeResult = { source: "hello" | string; hello_at: string | null; note: string; host: SetupHost | null; target: SetupTarget };
 
-export const SETUP_COMMAND = "remotea eridani setup";
-export const SETUP_STDIN = "remotea eridani setup --code -";
+export const LOGIN_COMMAND = "remotea login";
 export const TOO_OLD = "unknown (host too old)";
 
 export type StepTone = "done" | "todo" | "warn" | "unknown";
@@ -40,7 +39,7 @@ export function setupSteps(report: SetupReport, now = Date.now()): SetupStep[] {
   const live = report.hosts.filter(h => h.connected);
   const healthy = live.filter(h => !h.problems.length);
   const host: SetupStep = !report.hosts.length
-    ? { id: "host", title: "Connect a remotea server", tone: "todo", detail: `No remotea server has connected yet. Run \`${SETUP_COMMAND}\` in WSL and paste a setup code from below.` }
+    ? { id: "host", title: "Connect a remotea server", tone: "todo", detail: `No remotea server has connected yet. Run \`${LOGIN_COMMAND}\` on your server and approve it in your browser.` }
     : healthy.length
       ? { id: "host", title: "remotea server connected", tone: "done", detail: healthy.map(hostLine).join("; ") }
       : live.length
@@ -52,7 +51,7 @@ export function setupSteps(report: SetupReport, now = Date.now()): SetupStep[] {
     ? { id: "targets", title: `${advertised.length} ${advertised.length === 1 ? "target" : "targets"} advertised`, tone: "done",
         detail: advertised.map(t => t.name).join(", ") }
     : { id: "targets", title: "No target advertised", tone: live.length ? "todo" : "unknown",
-        detail: live.length ? "Add a repository: `remotea eridani setup --scan <folder>` in WSL, or targets[] in ~/.config/remotea/eridani.json."
+        detail: live.length ? "Tick repositories in the remotea desktop app under Settings → Remote hosts, or add targets[] in ~/.config/remotea/eridani.json."
           : "Shown once a remotea server connects." };
   const ready = report.targets.filter(t => t.ready && t.advertised);
   const unready = report.targets.filter(t => !t.ready);

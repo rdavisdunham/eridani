@@ -265,12 +265,14 @@ def main():
     tmp = Path(tempfile.mkdtemp(prefix="eridani-sandbox-smoke-"))
     host, results, failed = None, {}, None
     try:
+        from protocol_harness import pair_server
+
         owner.post("/remotea/enable")
-        keys = owner.post("/remotea/setup-code")  # A fresh link key and MCP key for this run's throwaway host.
+        keys = pair_server(origin, lambda p: owner.get(p.removeprefix("/api/v1")), lambda p: owner.post(p.removeprefix("/api/v1")), name="sandbox-smoke")
         link = origin.replace("https://", "wss://") + LINK_PATH
-        host = (GitHubAgentHost(remotea_checkout(), tmp, link, keys["token"], github) if wanted == ["pr"]
-                else RealAgentHost(remotea_checkout(), tmp, link, keys["token"]))
-        host.configure_mcp(keys["setup_code"], origin)
+        host = (GitHubAgentHost(remotea_checkout(), tmp, link, keys["link_key"], github) if wanted == ["pr"]
+                else RealAgentHost(remotea_checkout(), tmp, link, keys["link_key"]))
+        host.configure_mcp(keys["mcp_key"], origin)
         host.start()
         connected = until(lambda: [h for h in owner.get("/remotea/status")["hosts"] if h["connected"]], 60,
                           "the host to connect to the sandbox", interval=2)

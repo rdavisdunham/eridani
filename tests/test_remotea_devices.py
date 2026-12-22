@@ -234,16 +234,7 @@ def test_pair_start_is_rate_limited(client):
     assert statuses[15] == 429
 
 
-def test_legacy_setup_code_does_not_revoke_paired_server(client):
-    anon = TestClient(app)
-    _, _, k7 = _pair_machine(
-        client, anon, kind="server", name="k7", machine_id="srv-k7",
-        tailscale_node_id="n-k7", tailscale_dns_name="k7.ts.net", port=7717,
-    )
-    # Minting a legacy setup code must not disconnect paired k7.
+def test_legacy_setup_code_endpoint_is_removed(client):
     enable(client)
     res = client.post("/api/v1/remotea/setup-code", json={})
-    assert res.status_code == 200
-    with connect(bearer(k7["link_key"])) as ws:
-        hello(ws, server_id="srv-k7", caps=["session.report", "devices.sync"])
-        assert ws.receive_json()["t"] == "devices.sync"
+    assert res.status_code in (404, 405)

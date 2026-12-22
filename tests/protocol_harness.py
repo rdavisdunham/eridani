@@ -17,7 +17,6 @@ recorded under tests/fixtures/protocol/<caps_version>/.
 """
 
 import asyncio
-import base64
 import contextlib
 import json
 import os
@@ -545,15 +544,28 @@ class RemoteaHost:
         path.write_text(json.dumps(data, indent=2) + "\n")
         path.chmod(0o600)
 
-    def configure_mcp(self, setup_code, origin):
-        """Only the fresh test account's setup code; never use a real host credential."""
-        encoded = setup_code.removeprefix("eridani-setup:1:")
-        setup = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+    def configure_mcp(self, mcp_key, origin):
+        """Write a paired test host's MCP key directly; never use a real host credential."""
         token = self.config / "eridani-mcp-token"
-        token.write_text(setup["mcp_key"] + "\n")
+        token.write_text(mcp_key + "\n")
         token.chmod(0o600)
         config = json.loads((self.config / "eridani.json").read_text())
         self.write("eridani.json", {**config, "mcpUrl": origin + "/api/v1/external/mcp/"})
+
+
+def pair_server(base_url, owner_get, owner_post, name="test-host"):
+    """Pair a throwaway remotea server via the device-approval flow and return collected keys."""
+    import httpx
+
+    with httpx.Client(base_url=base_url, timeout=15) as anon:
+        started = anon.post("/api/v1/auth/device/start", json={"kind": "server", "name": name})
+        started.raise_for_status()
+        start_body = started.json()
+        pairing = owner_get(f"/api/v1/remotea/pairings/lookup?code={start_body['user_code']}")
+        owner_post(f"/api/v1/remotea/pairings/{pairing['id']}/approve")
+        collected = anon.post("/api/v1/auth/device/collect", json={"device_code": start_body["device_code"]})
+        collected.raise_for_status()
+        return collected.json()
 
     def env(self):
         # Nothing from the real home: no ~/.claude, ~/.config/remotea or ~/.local/share/remotea is read or written.

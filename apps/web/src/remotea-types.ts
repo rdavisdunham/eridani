@@ -38,9 +38,8 @@ export type RemoteaSession = {
 export type RemoteaStatus = {
   enabled: boolean; key: { id: string; prefix: string; expires_at: string; last_used_at: string | null } | null;
   hosts: Host[]; link_url: string; connect_command: string; token?: string | null; auto_complete?: boolean; auto_merge?: boolean; quiet_bypass?: boolean; planner_model?: string;
-  /** The MCP key the last setup code carried (prefix and expiry only); `setup_code` is in a minting response only. */
+  /** The MCP key issued during pairing (prefix and expiry only). */
   mcp_key?: { id: string; prefix: string; expires_at: string; last_used_at: string | null } | null;
-  setup_command?: string; setup_code?: string | null;
 };
 export type Parity = {
   total: number; matched: number; missing: number; mismatched: number; clean: boolean;

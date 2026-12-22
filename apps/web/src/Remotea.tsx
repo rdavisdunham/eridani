@@ -28,7 +28,7 @@ import { DecisionCard, DeliveryReceipt, submittedDraft, decisionFor, respondDeci
 import { chatByDefault, conversationEntries, drawerStatus, useRunView } from "./RunPresentation";
 import { StageHeader, StageSection, StepList, VerifyCriteria } from "./RunStages";
 import { openSections, planSummary, recoveryShown, runStage, runSummary, sectionAttention, toggleSections, verifySummary } from "./run-stages";
-import { RemoteaReadiness, SetupCodeBox } from "./RemoteaSetup";
+import { RemoteaReadiness } from "./RemoteaSetup";
 import { RemoteaDevicesSection } from "./RemoteaDevicesSection";
 import { WorktreeMaintenance } from "./WorktreeMaintenance";
 import { SwarmList } from "./Swarm";
@@ -251,9 +251,8 @@ function NewSessionDialog({ onClose, onStarted }: { onClose: () => void; onStart
 export function RemoteaSettings({ readOnly, onChanged }: { readOnly: boolean; onChanged: () => void }) {
   const { enabled, status: providerStatus } = useRemotea();
   const { refresh } = useRemoteaActions();
-  const [localStatus, setLocalStatus] = useState<RemoteaStatus | null>(null), [token, setToken] = useState("");
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false), [error, setError] = useState(""), [copied, setCopied] = useState("");
+  const [localStatus, setLocalStatus] = useState<RemoteaStatus | null>(null);
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const status = localStatus ?? providerStatus;
   useEffect(() => {
     if (enabled || providerStatus) return;
@@ -263,24 +262,20 @@ export function RemoteaSettings({ readOnly, onChanged }: { readOnly: boolean; on
     setBusy(true); setError("");
     try {
       const next = await post<RemoteaStatus>(path, body);
-      setLocalStatus(next); setToken(next.token ?? ""); setCode(next.setup_code ?? ""); onChanged(); refresh();
+      setLocalStatus(next); onChanged(); refresh();
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
-  };
-  const copy = async (value: string, label: string) => {
-    if (await copyText(value)) setCopied(label);
-    else setError("Copy is unavailable here. Select the text to copy it.");
   };
   const hosts = hostSummary(status?.hosts ?? []);
   return <SettingsGroup className="remotea-settings" icon={<MonitorSmartphone size={18}/>} title="remotea"
     description="Follow Claude Code and Codex sessions running in your remotea server from this app.">
     {error && <p className="error-banner" role="alert">{error}</p>}
-    <SettingRow as="label" label="Show remotea" hint="Adds the remotea page and links your remotea server. Off by default. Turning it on shows a one-time setup code; turning it off revokes its keys. Personal workspace only.">
+    <SettingRow as="label" label="Show remotea" hint="Adds the remotea page and links your remotea server. Off by default. Run remotea login on your server and Sign in with Eridani in the desktop app to connect. Personal workspace only.">
       <input type="checkbox" checked={!!status?.enabled} disabled={!status || busy || readOnly}
         onChange={e => void change(e.target.checked ? "/remotea/enable" : "/remotea/disable", e.target.checked ? {} : undefined)}/>
     </SettingRow>
     {status?.enabled && <>
-      <SettingRow label="Server" hint={status.key ? `Link key ${status.key.prefix}… · expires ${new Date(status.key.expires_at).toLocaleDateString()}` : "No active link key."}>
+      <SettingRow label="Server" hint={status.key ? `Link key ${status.key.prefix}… · expires ${new Date(status.key.expires_at).toLocaleDateString()}` : "Run remotea login on a server to pair it."}>
         <span className={"remotea-host-chip tone-" + hosts.tone}>{hosts.tone === "connected" ? "Connected" : hosts.tone === "never" ? "Never connected" : ago(status.hosts.map(h => h.last_seen_at).filter(Boolean).sort().at(-1) ?? null)}</span>
       </SettingRow>
       {status.hosts.some(h => h.status === "degraded") && <p className="remotea-warning" role="note">Today's agent text limit is reached: new turns are recorded without their text until tomorrow (UTC).</p>}
@@ -293,36 +288,15 @@ export function RemoteaSettings({ readOnly, onChanged }: { readOnly: boolean; on
             {line!.dirty && <span className="remotea-dirty" title="Built with uncommitted changes">dirty</span>}</span>
         </SettingRow>)}
       {status.mcp_key && <SettingRow label="Agent tools key"
-        hint={`MCP key ${status.mcp_key.prefix}… · expires ${new Date(status.mcp_key.expires_at).toLocaleDateString()}. The setup code gives it to the coding agents a run starts; a new setup code replaces it.`}>
+        hint={`MCP key ${status.mcp_key.prefix}… · expires ${new Date(status.mcp_key.expires_at).toLocaleDateString()}. Issued automatically during remotea login.`}>
         <span className="remotea-host-chip">{status.mcp_key.last_used_at ? "Used " + ago(status.mcp_key.last_used_at) : "Not used yet"}</span>
       </SettingRow>}
-      {code && <SetupCodeBox code={code} onDone={() => { setCode(""); setToken(""); }}/>}
-      {!readOnly && <div className="settings-form-actions">
-        <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void change("/remotea/setup-code", {})}>New setup code</button>
-      </div>}
       <RemoteaDevicesSection readOnly={readOnly} onChanged={() => { onChanged(); refresh(); }}/>
       <RemoteaReadiness/>
       <MigrationSettings readOnly={readOnly}/>
-      {token && <details className="remotea-older-key" open={!code}>
-        <summary>Older remotea without <code>eridani setup</code>: the link key alone</summary>
-        <div className="bot-secret" role="region" aria-label="remotea link key">
-          <strong>Copy this key now</strong><p>This is the only time it will be shown. On your desktop, run the command below and paste the key when asked.</p>
-          <label className="sr-only" htmlFor="remotea-secret">remotea link key</label>
-          <input id="remotea-secret" readOnly type="password" value={token} autoComplete="off" onFocus={e => e.target.select()}/>
-          <div className="bot-key-actions">
-            <button className="btn btn-primary btn-sm" onClick={() => void copy(token, "key")}>{copied === "key" ? <Check size={14}/> : <Copy size={14}/>} {copied === "key" ? "Copied" : "Copy key"}</button>
-            <button className="btn btn-ghost btn-sm" onClick={() => setToken("")}>Done</button>
-          </div>
-        </div>
-      </details>}
-      <div className="copy-field">
-        <label className="field"><span className="field-label-text">Connect command</span>
-          <input readOnly aria-label="Connect command" value={status.connect_command} onFocus={e => e.target.select()}/></label>
-        <button className="btn-icon" aria-label="Copy connect command" onClick={() => void copy(status.connect_command, "command")}>{copied === "command" ? <Check size={15}/> : <Copy size={15}/>}</button>
-      </div>
-      {!readOnly && <div className="settings-form-actions">
-        <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void change("/remotea/enable", { rotate: true })}>New link key</button>
-      </div>}
+      <SettingRow label="Sign in a server" hint="Run this command on a Linux server or WSL, then approve the code in your browser.">
+        <code>remotea login</code>
+      </SettingRow>
       <SettingRow as="label" label="Complete tasks automatically"
         hint="When the judge finds every success criterion met, the task is completed and closed (in Linear too) without your tap. Off by default; leave it off until the outcome eval is clean.">
         <input type="checkbox" checked={!!status.auto_complete} disabled={busy || readOnly}

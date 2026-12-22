@@ -2521,13 +2521,6 @@
       "feature": "agent_control"
     },
     {
-      "method": "POST",
-      "path": "/api/v1/remotea/setup-code",
-      "handler": "new_setup_code",
-      "source": "apps/api/jarvis/remotea_routes.py",
-      "feature": "agent_control"
-    },
-    {
       "method": "GET",
       "path": "/api/v1/remotea/status",
       "handler": "status",

@@ -139,7 +139,7 @@ def test_app_key_has_narrow_scope_and_lists_servers(client):
     # App key cannot open the agent link WS or touch tasks/runs.
     denied = refused(bearer(desktop["app_key"]))
     assert denied.status_code == 403
-    assert anon.get("/api/v1/external/records/tasks", headers=app_headers).status_code == 403
+    assert anon.get("/api/v1/external/records/task", headers=app_headers).status_code == 403
 
 
 def test_expired_denied_and_wrong_codes_are_refused(client):
@@ -160,31 +160,23 @@ def test_expired_denied_and_wrong_codes_are_refused(client):
     assert client.get(f"/api/v1/remotea/pairings/{expired_start['user_code']}").status_code == 410
 
 
-def test_non_owner_cannot_approve_or_manage_devices(client, other_user_client=None):
+def test_non_owner_cannot_approve_or_manage_devices(client):
+    from test_accounts import client_for, shared
+
     anon = TestClient(app)
     started = _start(anon, kind="app", name="Visitor")
     # Unauthenticated cannot approve or list devices.
     assert anon.get(f"/api/v1/remotea/pairings/{started['user_code']}").status_code == 401
     assert anon.get("/api/v1/remotea/devices").status_code == 401
 
-    # Shared workspace member cannot approve.
-    from jarvis.models import SharedWorkspace, UserAccount, WorkspaceMember
-    with session_scope() as db:
-        member = UserAccount(id="viewer-1", name="Viewer")
-        db.add(member)
-        db.flush()
-        db.add(SharedWorkspace(owner_id="viewer-1", name="Shared"))
-        db.add(WorkspaceMember(owner_id="viewer-1", account_id="viewer-1", role="viewer"))
-    from jarvis.auth import sign_in
-    with session_scope() as db:
-        sess = sign_in(db, "viewer-1", "viewer-1")
-        cookie, csrf = sess["token"], sess["csrf"]
-    viewer = TestClient(app)
-    viewer.cookies.set("jarvis_session", cookie)
-    viewer.headers["X-CSRF-Token"] = csrf
     p_id = client.get(f"/api/v1/remotea/pairings/{started['user_code']}").json()["id"]
-    assert viewer.post(f"/api/v1/remotea/pairings/{p_id}/approve", json={}).status_code == 403
-    assert viewer.get("/api/v1/remotea/devices").status_code == 403
+
+    # Shared workspace owner and guest cannot approve or manage devices.
+    guest = client_for("guest")
+    shared(client, guest)
+    for who in (client, guest):
+        assert who.post(f"/api/v1/remotea/pairings/{p_id}/approve", json={}).status_code == 403
+        assert who.get("/api/v1/remotea/devices").status_code == 403
 
 
 def test_wanted_device_and_removal_push_sync(client):

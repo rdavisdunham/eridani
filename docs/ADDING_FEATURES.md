@@ -586,7 +586,7 @@ Added in `tests/test_drift_guards.py` (backend job; reads web sources as text):
 | `test_settings_can_grant_every_bot_scope_but_the_link_key` | scopes buildable in `BotSettings.tsx` == `bot_access.SCOPES` minus `agents:control` |
 | `test_external_record_kinds_and_mcp_reads_agree` | `external_service.Kind` == `KINDS`; each `CUSTOM_READS` tool appears in `external_mcp.definitions` for its `READ_SCOPES` scope |
 | `test_context_tools_scopes_routes_and_docs_agree` | `context/mcp.py` `TOOLS` == the `context_*` entries of `bot_access.READ_SCOPES` + `WRITE_TOOLS` (same scopes); each tool has a REST twin in `context/routes/context.py` and a row in `EXTERNAL_AGENTS.md` |
-| `test_setup_code_mcp_key_and_command_match_remotea` | the setup code's MCP key (`remotea_routes.MCP_KEY_SCOPES`) offers every tool in `REMOTEA_MCP_TOOLS` (remotea's `ERIDANI_MCP_TOOLS`) and lacks `agents:control`; the link key lacks `tasks:write`; `remotea-setup.ts` `SETUP_COMMAND` == `remotea_routes.SETUP_COMMAND`; `AGENT_CONTROL.md` names the code prefix, the command and the probe route |
+| `test_login_command_and_mcp_key_match_remotea` | the MCP key (`remotea_routes.MCP_KEY_SCOPES`) offers every tool in `REMOTEA_MCP_TOOLS` (remotea's `ERIDANI_MCP_TOOLS`) and lacks `agents:control`; the link key lacks `tasks:write`; `remotea-setup.ts` `LOGIN_COMMAND` == `remotea login`; `AGENT_CONTROL.md` names `remotea login` and the probe route |
 
 Also: `tests/test_agent_retention.py::test_every_agent_table_is_in_the_retention_doc` (every `session_models.py`
 table is named in `AGENT_CONTROL.md` "Retention and redaction").

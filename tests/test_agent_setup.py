@@ -13,14 +13,13 @@ import pytest
 from fastapi.testclient import TestClient
 from jarvis import agent_control
 from jarvis.api import app
-from jarvis.auth import digest
 from jarvis.db import session_scope
 from jarvis.domain import DomainError
 from jarvis.models import BotCredential, now
 from jarvis.remotea_routes import MCP_KEY_NAME, MCP_KEY_SCOPES
 from jarvis.session_models import AgentHost
 from sqlalchemy import select
-from test_agent_link import bearer, connect, enable, hello, refused
+from test_agent_link import bearer, connect, enable, hello
 from test_agent_runs import (
     CAPS,
     host,  # noqa: F401 - fixture
@@ -55,16 +54,12 @@ def capabilities(token):
 # ---------------------------------------------------------------- setup code (bbdb6440)
 
 
-def test_enable_mints_the_link_key_and_an_mcp_key_in_one_setup_code(client, caplog):
+def test_enable_mints_the_link_key_and_mcp_key_without_setup_code(client, caplog):
     caplog.set_level(logging.INFO)
     body = enable(client)
-    code = decode(body["setup_code"])
-    assert set(code) == {"url", "link_key", "mcp_key"}
-    assert code["url"] == "http://testserver" or code["url"].startswith("http")
-    assert code["link_key"] == body["token"] and code["mcp_key"].startswith("eri_bot_")
-    assert code["mcp_key"] != code["link_key"]
+    assert "setup_code" not in body
+    assert body["token"].startswith("eri_bot_")
 
-    # Exactly the MCP server's scopes; the link key keeps its own and never gets tasks:write.
     [(mcp_id, revoked, scopes)] = keys(MCP_KEY_NAME)
     assert revoked is None
     assert scopes == ["agents:session", "notes:read", "notes:write", "sessions:read", "sessions:write",
@@ -73,68 +68,32 @@ def test_enable_mints_the_link_key_and_an_mcp_key_in_one_setup_code(client, capl
     [(_, _, link_scopes)] = keys("remotea")
     assert "tasks:write" not in link_scopes and "agents:control" in link_scopes
 
-    # Only hashes are stored, and neither key nor the code reaches the log.
-    with session_scope() as db:
-        row = db.get(BotCredential, mcp_id)
-        assert row.token_hash == digest(code["mcp_key"]) and row.prefix == code["mcp_key"][:16]
-    for secret in (code["mcp_key"], code["link_key"], body["setup_code"]):
-        assert secret not in caplog.text
-    assert mcp_id in caplog.text  # The audit line names the credential.
+    assert body["token"] not in caplog.text
+    assert mcp_id in caplog.text
 
-    # The MCP key offers the run tools and session_link, and cannot open the link.
-    tools = {t["name"] for t in capabilities(code["mcp_key"]).json()["tools"]}
-    assert {"task_plan", "task_step", "task_interview", "submit_plan", "session_link"} <= tools
-    assert refused(bearer(code["mcp_key"])).status_code == 403
-
-    # Status shows the MCP key's prefix, never a token; enabling again mints nothing.
     status = client.get("/api/v1/remotea/status").json()
-    assert status["mcp_key"]["prefix"] == code["mcp_key"][:16] and "token" not in status["mcp_key"]
-    assert status["setup_command"] == "remotea eridani setup"
+    assert "setup_command" not in status
+    assert status["connect_command"] == "remotea login"
     again = enable(client)
-    assert again["token"] is None and again["setup_code"] is None
+    assert again["token"] is None
     assert len(keys(MCP_KEY_NAME)) == 1
 
 
-def test_a_new_setup_code_revokes_the_previous_keys(client):
-    first = decode(enable(client)["setup_code"])
-    response = client.post("/api/v1/remotea/setup-code", json={"machine": "desk"})
-    assert response.status_code == 200, response.text
-    second = decode(response.json()["setup_code"])
-    assert second["machine"] == "desk" and second["link_key"] == response.json()["token"]
-    assert second["mcp_key"] != first["mcp_key"] and second["link_key"] != first["link_key"]
-    mcp = keys(MCP_KEY_NAME)
-    assert len(mcp) == 2 and mcp[0][1] is not None and mcp[1][1] is None
-    assert capabilities(first["mcp_key"]).status_code == 401
-    assert capabilities(second["mcp_key"]).status_code == 200
-    assert refused(bearer(first["link_key"])).status_code == 401
-    # No body works too; no machine then.
-    assert "machine" not in decode(client.post("/api/v1/remotea/setup-code").json()["setup_code"])
-    assert client.post("/api/v1/remotea/setup-code", json={"machine": "x" * 101}).status_code == 422
-
-
-def test_new_link_key_keeps_the_mcp_key_and_disable_revokes_both(client):
-    first = decode(enable(client)["setup_code"])
-    rotated = enable(client, rotate=True)
-    code = decode(rotated["setup_code"])
-    assert "mcp_key" not in code and code["link_key"] == rotated["token"] != first["link_key"]
-    assert capabilities(first["mcp_key"]).status_code == 200
-
+def test_setup_code_route_removed_and_disable_revokes_keys(client):
+    enable(client)
+    assert client.post("/api/v1/remotea/setup-code", json={}).status_code in (404, 405)
     client.post("/api/v1/remotea/disable")
-    assert capabilities(first["mcp_key"]).status_code == 401
     assert all(revoked is not None for _, revoked, _ in keys(MCP_KEY_NAME) + keys("remotea"))
-    refused_code = client.post("/api/v1/remotea/setup-code", json={})
-    assert refused_code.status_code == 403 and refused_code.json()["error"]["code"] == "REMOTEA_DISABLED"
-    assert decode(enable(client)["setup_code"])["mcp_key"].startswith("eri_bot_")
 
 
-def test_setup_code_is_owner_and_personal_workspace_only(client):
+def test_setup_page_is_owner_and_personal_workspace_only(client):
     from test_accounts import client_for, shared
 
     enable(client)
     guest = client_for("guest")
     shared(client, guest)
     for who in (client, guest):
-        for method, path in (("post", "/setup-code"), ("get", "/setup"), ("post", "/targets/x/probe")):
+        for method, path in (("get", "/setup"), ("post", "/targets/x/probe")):
             response = getattr(who, method)("/api/v1/remotea" + path)
             assert response.status_code == 403, (path, response.text)
 

@@ -33,10 +33,13 @@ pytestmark = [pytest.mark.e2e_protocol, pytest.mark.skipif(REASON is not None, r
 def boot(stack, **script):
     """Eridani, the link and a remotea host whose agent plans by itself; returns (eri, proxy, host, host_id)."""
     eri = stack.eridani.start()
-    enabled = eri.post("/api/v1/remotea/enable")
+    from protocol_harness import pair_server
+
+    eri.post("/api/v1/remotea/enable")
+    paired = pair_server(eri.base, eri.get, eri.post, name="phase1-e2e")
     stack.proxy = proxy = LinkProxy(f"ws://127.0.0.1:{eri.port}{LINK_PATH}").start()
-    stack.host = host = RemoteaHost(remotea_checkout(), stack.tmp, proxy.url, enabled["token"])
-    host.configure_mcp(enabled["setup_code"], eri.base)
+    stack.host = host = RemoteaHost(remotea_checkout(), stack.tmp, proxy.url, paired["link_key"])
+    host.configure_mcp(paired["mcp_key"], eri.base)
     host.script(**script)
     host.start()
     hosts = until(lambda: [h for h in eri.get("/api/v1/remotea/status")["hosts"] if h["connected"]], 45,

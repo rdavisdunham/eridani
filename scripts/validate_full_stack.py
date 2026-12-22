@@ -90,11 +90,14 @@ def main():
             login = http.post("/api/v1/auth/login", json={"token": PAIRING})
             login.raise_for_status()
             http.headers["X-CSRF-Token"] = login.json()["csrf"]
+            from protocol_harness import pair_server
+
             enabled = http.post("/api/v1/remotea/enable", json={})
             enabled.raise_for_status()
+            keys = pair_server(base, lambda p: http.get(p).json(), lambda p: http.post(p, json={}).json(), name="full-stack")
             host = RemoteaHost(os.environ["REMOTEA_CHECKOUT"], tmp, f"ws://127.0.0.1:{port}{LINK_PATH}",
-                               enabled.json()["token"])
-            host.configure_mcp(enabled.json()["setup_code"], base)
+                               keys["link_key"])
+            host.configure_mcp(keys["mcp_key"], base)
             host.script()
             host.start()
             until(lambda: any(h["connected"] for h in http.get("/api/v1/remotea/status").json()["hosts"]), 45,

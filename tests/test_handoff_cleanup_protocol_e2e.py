@@ -74,10 +74,13 @@ readline.createInterface({input:process.stdin}).on('line', line => {
 
 def test_separate_planner_closes_only_after_real_worker_attachment(stack):  # noqa: F811
     eri = stack.eridani.start()
-    enabled = eri.post("/api/v1/remotea/enable")
+    from protocol_harness import pair_server
+
+    eri.post("/api/v1/remotea/enable")
+    paired = pair_server(eri.base, eri.get, eri.post, name="handoff-cleanup")
     stack.proxy = proxy = LinkProxy(f"ws://127.0.0.1:{eri.port}/api/v1/external/agents/link").start()
-    stack.host = host = RemoteaHost(remotea_checkout(), stack.tmp, proxy.url, enabled["token"])
-    host.configure_mcp(enabled["setup_code"], eri.base)
+    stack.host = host = RemoteaHost(remotea_checkout(), stack.tmp, proxy.url, paired["link_key"])
+    host.configure_mcp(paired["mcp_key"], eri.base)
     provider_log = host.bin / "handoff-provider.jsonl"
     history_dir = host.home / "provider-history"
     history_dir.mkdir()

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { HostSelfCheck, SetupCodeBox, TargetCard } from "./RemoteaSetup";
+import { HostSelfCheck, TargetCard } from "./RemoteaSetup";
 import { harnessText, hostLine, mcpText, selfCheck, setupSteps, templateText, TOO_OLD, verifyText, withProbe, type SetupHost, type SetupReport, type SetupTarget } from "./remotea-setup";
 import { targetOptions, templateNote, type NeedsTarget } from "./remotea-model";
 
@@ -18,7 +18,7 @@ describe("setupSteps", () => {
   it("asks for a server when none has connected", () => {
     const [h, t, r] = setupSteps({ ready: false, hosts: [], targets: [], lines: [] });
     expect(h.tone).toBe("todo");
-    expect(h.detail).toContain("remotea eridani setup");
+    expect(h.detail).toContain("remotea login");
     expect(t.tone).toBe("unknown");
     expect(r.tone).toBe("unknown");
   });
@@ -76,15 +76,6 @@ describe("readiness lines", () => {
 });
 
 describe("setup views", () => {
-  it("shows the setup code once, masked, with how to use it", () => {
-    const html = renderToStaticMarkup(<SetupCodeBox code="eridani-setup:1:abc" onDone={() => {}}/>);
-    expect(html).toContain('type="password"');
-    expect(html).toContain("Run <code>remotea eridani setup</code> in");
-    expect(html).toContain("paste this code when asked");
-    expect(html).toContain("<code>remotea eridani setup --code -</code>");
-    expect(html).toContain("Copy setup code");
-  });
-
   it("lists a target's facts, each problem with its fix, and the probe button", () => {
     const html = renderToStaticMarkup(<TargetCard onProbed={() => {}} target={target({
       ready: false, verify: null, mcp: null, notes: [`Verify readiness: ${TOO_OLD}.`],

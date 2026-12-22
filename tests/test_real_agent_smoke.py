@@ -75,11 +75,14 @@ def explain(stack, eri, host):
 
 
 def boot(stack):
+    from protocol_harness import pair_server
+
     eri = stack.eridani.start()
-    enabled = eri.post("/api/v1/remotea/enable")
+    eri.post("/api/v1/remotea/enable")
+    paired = pair_server(eri.base, eri.get, eri.post, name="real-agent-smoke")
     stack.proxy = proxy = LinkProxy(f"ws://127.0.0.1:{eri.port}{LINK_PATH}").start()
-    stack.host = host = RealAgentHost(remotea_checkout(), stack.tmp, proxy.url, enabled["token"])
-    host.configure_mcp(enabled["setup_code"], eri.base)
+    stack.host = host = RealAgentHost(remotea_checkout(), stack.tmp, proxy.url, paired["link_key"])
+    host.configure_mcp(paired["mcp_key"], eri.base)
     host.start()
     hosts = until(lambda: [h for h in eri.get("/api/v1/remotea/status")["hosts"] if h["connected"]], 45,
                   "the host to show as connected")
@@ -305,14 +308,17 @@ def test_a_real_agent_proposes_ideas_and_one_becomes_a_task(stack, monkeypatch):
 def test_a_real_agent_uses_the_installed_brainstorm_skill_and_researches(stack):
     """Planning depth: with the Compound Engineering plugin installed, the agent loads ce-brainstorm, can use the
     research tools a read-only session now has, and still talks through Eridani and writes no file."""
+    from protocol_harness import pair_server
+
     eri = stack.eridani.start()
-    enabled = eri.post("/api/v1/remotea/enable")
+    eri.post("/api/v1/remotea/enable")
+    paired = pair_server(eri.base, eri.get, eri.post, name="brainstorm-smoke")
     stack.proxy = proxy = LinkProxy(f"ws://127.0.0.1:{eri.port}{LINK_PATH}").start()
-    stack.host = host = RealAgentHost(remotea_checkout(), stack.tmp, proxy.url, enabled["token"])
+    stack.host = host = RealAgentHost(remotea_checkout(), stack.tmp, proxy.url, paired["link_key"])
     plugins = host.install_plugins("compound-engineering@compound-engineering-plugin")
     if not plugins:
         pytest.skip("the Compound Engineering plugin is not installed on this machine")
-    host.configure_mcp(enabled["setup_code"], eri.base)
+    host.configure_mcp(paired["mcp_key"], eri.base)
     host.start()
     host_id = until(lambda: [h for h in eri.get("/api/v1/remotea/status")["hosts"] if h["connected"]], 45,
                     "the host to show as connected")[0]["id"]
@@ -349,10 +355,13 @@ def test_a_real_agent_ideates_with_the_installed_skill_and_its_research(stack, m
     from jarvis import run_ideas
 
     monkeypatch.setattr(run_ideas, "enabled", lambda: True)
+    from protocol_harness import pair_server
+
     eri = stack.eridani.start()
-    enabled = eri.post("/api/v1/remotea/enable")
+    eri.post("/api/v1/remotea/enable")
+    paired = pair_server(eri.base, eri.get, eri.post, name="ideate-smoke")
     stack.proxy = proxy = LinkProxy(f"ws://127.0.0.1:{eri.port}{LINK_PATH}").start()
-    stack.host = host = RealAgentHost(remotea_checkout(), stack.tmp, proxy.url, enabled["token"])
+    stack.host = host = RealAgentHost(remotea_checkout(), stack.tmp, proxy.url, paired["link_key"])
     if not host.install_plugins("compound-engineering@compound-engineering-plugin"):
         pytest.skip("the Compound Engineering plugin is not installed on this machine")
     # ERIDANI_SMOKE_REPO: ideate on a real project (a local clone, read by the agent, never pushed anywhere) instead
@@ -363,7 +372,7 @@ def test_a_real_agent_ideates_with_the_installed_skill_and_its_research(stack, m
         git(host.repo, "reset", "-q", "--hard", "FETCH_HEAD")
         git(host.repo, "push", "-q", "-f", "origin", "main")
     topic = os.environ.get("ERIDANI_SMOKE_TOPIC") or "What would make a small Python greeting library worth importing in 2026"
-    host.configure_mcp(enabled["setup_code"], eri.base)
+    host.configure_mcp(paired["mcp_key"], eri.base)
     host.start()
     host_id = until(lambda: [h for h in eri.get("/api/v1/remotea/status")["hosts"] if h["connected"]], 45,
                     "the host to show as connected")[0]["id"]

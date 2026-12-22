@@ -52,11 +52,13 @@ readline.createInterface({input:process.stdin}).on('line', line => {
 
 def test_paused_question_survives_real_host_restart_and_receipt_replay(stack):
     eri = stack.eridani.start()
-    enabled = eri.post("/api/v1/remotea/enable")
-    token = enabled["token"]
+    from protocol_harness import pair_server
+
+    eri.post("/api/v1/remotea/enable")
+    paired = pair_server(eri.base, eri.get, eri.post, name="managed-e2e")
     stack.proxy = proxy = LinkProxy(f"ws://127.0.0.1:{eri.port}/api/v1/external/agents/link").start()
-    stack.host = host = RemoteaHost(remotea_checkout(), stack.tmp, proxy.url, token)
-    host.configure_mcp(enabled["setup_code"], eri.base)
+    stack.host = host = RemoteaHost(remotea_checkout(), stack.tmp, proxy.url, paired["link_key"])
+    host.configure_mcp(paired["mcp_key"], eri.base)
     provider = host.bin / "codex"
     provider_log = host.bin / "provider.jsonl"
     provider.write_text(PROVIDER.replace("__NODE__", host.node).replace("__LOG__", json.dumps(str(provider_log))))

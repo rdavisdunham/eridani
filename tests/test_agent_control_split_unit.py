@@ -112,10 +112,10 @@ def test_remotea_routes_split_parity_and_no_duplicate_routes():
         if isinstance(r, APIRoute)
         for m in sorted(r.methods)
     ]
-    assert len(mounted) == 92
+    assert len(mounted) == 91
     assert len(mounted) == len(set(mounted))
     assert sorted(mounted) == sorted(subrouter_routes)
-    assert len([r for r in remotea_host_routes.router.routes if isinstance(r, APIRoute)]) == 38
+    assert len([r for r in remotea_host_routes.router.routes if isinstance(r, APIRoute)]) == 37
     assert len([r for r in remotea_run_routes.router.routes if isinstance(r, APIRoute)]) == 54
 
     for name in (
@@ -123,8 +123,6 @@ def test_remotea_routes_split_parity_and_no_duplicate_routes():
         "KEY_SCOPES",
         "MCP_KEY_NAME",
         "MCP_KEY_SCOPES",
-        "SETUP_CODE_PREFIX",
-        "SETUP_COMMAND",
         "last_turns",
         "set_enabled",
         "gated",

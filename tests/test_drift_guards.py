@@ -343,10 +343,9 @@ def test_run_dialog_harnesses_match_the_backend():
 REMOTEA_MCP_TOOLS = {"task_plan", "submit_plan", "task_step", "task_interview", "submit_plan_review", "session_link"}
 
 
-def test_setup_code_mcp_key_and_command_match_remotea():
-    """The MCP key a setup code carries (remotea_routes.MCP_KEY_SCOPES) offers every tool remotea tells its agents
-    about and cannot open the link; the link key never edits tasks; the web page and the docs name the same setup
-    command and code prefix as remotea_routes (remotea's parseSetupCode reads `eridani-setup:1:`)."""
+def test_login_command_and_mcp_key_match_remotea():
+    """The MCP key (remotea_routes.MCP_KEY_SCOPES) offers every tool remotea tells its agents
+    about and cannot open the link; the link key never edits tasks; the web page and the docs name `remotea login`."""
     from jarvis import remotea_routes as routes
     from jarvis.bot_access import normalize
     from jarvis.external_mcp import definitions
@@ -356,10 +355,9 @@ def test_setup_code_mcp_key_and_command_match_remotea():
     assert "agents:control" not in normalize(routes.MCP_KEY_SCOPES)
     assert "tasks:write" not in normalize(routes.KEY_SCOPES)
     source = web("remotea-setup.ts")
-    assert found(r'export const SETUP_COMMAND = "([^"]+)"', source, "SETUP_COMMAND") == routes.SETUP_COMMAND
-    assert routes.SETUP_CODE_PREFIX == "eridani-setup:1:"
+    assert found(r'export const LOGIN_COMMAND = "([^"]+)"', source, "LOGIN_COMMAND") == "remotea login"
     doc = (ROOT / "docs/AGENT_CONTROL.md").read_text()
-    assert routes.SETUP_CODE_PREFIX in doc and routes.SETUP_COMMAND in doc and "/targets/{key}/probe" in doc
+    assert "remotea login" in doc and "/targets/{key}/probe" in doc
 
 
 def test_context_tools_scopes_routes_and_docs_agree():

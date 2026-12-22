@@ -1,32 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, Copy, RefreshCw, Stethoscope } from "lucide-react";
+import { RefreshCw, Stethoscope } from "lucide-react";
 import { api, post } from "./api";
-import { copyText } from "./copy";
 import { useAgentRefresh } from "./remotea-refresh";
 import { ago } from "./remotea-model";
 import {
-  harnessText, hostLine, mcpText, selfCheck, SETUP_COMMAND, SETUP_STDIN, setupSteps, templateText, verifyText, withProbe,
+  harnessText, hostLine, mcpText, selfCheck, setupSteps, templateText, verifyText, withProbe,
   type ProbeResult, type SetupHost, type SetupProblem, type SetupReport, type SetupTarget,
 } from "./remotea-setup";
-
-/** The one-time setup code after Enable or New setup code: copy it, then paste it into `remotea eridani setup`. */
-export function SetupCodeBox({ code, onDone }: { code: string; onDone: () => void }) {
-  const [copied, setCopied] = useState(false), [error, setError] = useState("");
-  const copy = () => copyText(code).then(ok => ok ? setCopied(true)
-    : setError("Copy is unavailable here. Select the text to copy it."));
-  return <div className="bot-secret remotea-setup-code" role="region" aria-label="remotea setup code">
-    <strong>Copy this setup code now</strong>
-    <p>It holds the link key and the key for your coding agents, and is shown only once. Run <code>{SETUP_COMMAND}</code> in
-      WSL and paste this code when asked (or pipe it to <code>{SETUP_STDIN}</code>). A new code revokes the keys in the previous one.</p>
-    <label className="sr-only" htmlFor="remotea-setup-code">remotea setup code</label>
-    <input id="remotea-setup-code" readOnly type="password" value={code} autoComplete="off" onFocus={e => e.target.select()}/>
-    {error && <p role="alert" className="work-error">{error}</p>}
-    <div className="bot-key-actions">
-      <button className="btn btn-primary btn-sm" onClick={() => void copy()}>{copied ? <Check size={14}/> : <Copy size={14}/>} {copied ? "Copied" : "Copy setup code"}</button>
-      <button className="btn btn-ghost btn-sm" onClick={onDone}>Done</button>
-    </div>
-  </div>;
-}
 
 function Problems({ items }: { items: SetupProblem[] }) {
   if (!items.length) return null;

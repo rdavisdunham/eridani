@@ -15,11 +15,11 @@ from test_agent_link import bearer, connect, enable, frame, hello, refused, send
 
 @pytest.fixture(autouse=True)
 def reset_rate_limiters():
-    remotea_devices.pair_start_attempts.buckets.clear()
-    remotea_devices.pair_collect_attempts.buckets.clear()
+    remotea_devices.pair_start_attempts.clear()
+    remotea_devices.pair_collect_attempts.clear()
     yield
-    remotea_devices.pair_start_attempts.buckets.clear()
-    remotea_devices.pair_collect_attempts.buckets.clear()
+    remotea_devices.pair_start_attempts.clear()
+    remotea_devices.pair_collect_attempts.clear()
 
 
 def _start(anon, **body):

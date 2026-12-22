@@ -595,6 +595,58 @@ def model_catalog(user: User):
         }
 
 
+def pairing_detail(user: User, code: Annotated[str, Path(min_length=4, max_length=32)]):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        return remotea_devices.lookup_pairing(db, user, code)
+
+
+def approve_pairing(pairing_id: UUID, user: User):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        return remotea_devices.approve_pairing(db, user, str(pairing_id))
+
+
+def deny_pairing(pairing_id: UUID, user: User):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        return remotea_devices.deny_pairing(db, user, str(pairing_id))
+
+
+def devices(user: User):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        owner_only(db, user)
+        return remotea_devices.list_devices(db, user.owner_id)
+
+
+def remove_device(device_id: UUID, user: User):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        return remotea_devices.remove_device(db, user, str(device_id))
+
+
+def approve_wanted(wanted_id: UUID, user: User):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        owner_only(db, user)
+        return remotea_devices.approve_wanted(db, user.owner_id, user.account_id, str(wanted_id))
+
+
+def dismiss_wanted(wanted_id: UUID, user: User):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        owner_only(db, user)
+        return remotea_devices.dismiss_wanted(db, user.owner_id, str(wanted_id))
+
+
 HOST_ROUTE_SPECS = (
     ("/status", ["GET"], status),
     ("/enable", ["POST"], enable),
@@ -627,6 +679,13 @@ HOST_ROUTE_SPECS = (
     ("/role-preferences", ["GET"], role_preferences),
     ("/role-preferences", ["PUT"], save_role_preferences),
     ("/model-catalog", ["GET"], model_catalog),
+    ("/pairings/{code}", ["GET"], pairing_detail),
+    ("/pairings/{pairing_id}/approve", ["POST"], approve_pairing),
+    ("/pairings/{pairing_id}/deny", ["POST"], deny_pairing),
+    ("/devices", ["GET"], devices),
+    ("/devices/{device_id}/remove", ["POST"], remove_device),
+    ("/wanted/{wanted_id}/approve", ["POST"], approve_wanted),
+    ("/wanted/{wanted_id}/dismiss", ["POST"], dismiss_wanted),
 )
 
 router = APIRouter()

@@ -87,9 +87,14 @@ def return_destination(value=None, purpose="login"):
     if parsed.scheme or parsed.netloc or parsed.path != "/" or parsed.fragment or len(value) > 1000:
         raise DomainError("INVALID_ARGUMENT", "Choose a page within Eridani.")
     params = dict(parse_qsl(parsed.query))
-    allowed = {"view", "tab", "state", "sharing", "invite", "section"}
+    allowed = {"view", "tab", "state", "sharing", "invite", "section", "pair"}
     if set(params)-allowed:
         params = {key: val for key, val in params.items() if key in allowed}
+    if "pair" in params:
+        import re
+
+        if not re.fullmatch(r"[A-Za-z0-9-]{4,32}", params["pair"]):
+            raise DomainError("INVALID_ARGUMENT", "That device pairing link is not valid.")
     if "invite" in params:
         try:
             params["invite"] = str(UUID(params["invite"]))

@@ -107,6 +107,7 @@ def active_keys(db, user, name=KEY_NAME):
                 BotCredential.owner_id == user.owner_id,
                 BotCredential.account_id == user.account_id,
                 BotCredential.name == name,
+                BotCredential.device_id.is_(None),
                 BotCredential.revoked_at.is_(None),
                 BotCredential.expires_at > now(),
             )

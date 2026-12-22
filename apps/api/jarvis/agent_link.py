@@ -91,7 +91,9 @@ SERVER_CAPS = ["chunk", "chunking", "session.report", "session.report.parity", "
                # Reopen terminal (run_reopen.py): resume a run's exited worker in place.
                "run.reopen",
                # Read-only lookups for the host's assistant (link_lookup.py): runs, a run, tasks, Needs you.
-               "lookup"]
+               "lookup",
+               # Simple Connections: push added-device list to servers and receive refused owner Tailscale nodes.
+               "devices.sync", "device.wanted"]
 # Command kind -> host capability it needs.
 COMMANDS: dict[str, str] = {"automation.hold": "input.direct", "run.cleanup": "run.cleanup", "run.pause": "run.pause", "run.resume": "run.pause", "spawn": "spawn", "input": "input", "answer": "answer", "stop": "stop", "verify": "verify",
                             # Rescan worktrees and the run's session and report both now (the judge's PR evidence).
@@ -310,6 +312,17 @@ class Hello(Frame):
     degraded_reason: Annotated[str | None, BeforeValidator(short_text(300))] = None
     # remotea doctor's latest warn/fail summary (S-Q1); absent until the host computed one, dropped when malformed.
     doctor: Annotated[dict | None, BeforeValidator(doctor_summary)] = None
+    # Simple Connections: optional Tailscale identity and listening port for automatic discovery.
+    tailscale_node_id: Annotated[str | None, BeforeValidator(short_text(120))] = None
+    tailscale_dns_name: Annotated[str | None, BeforeValidator(short_text(255))] = None
+    port: Annotated[int | None, BeforeValidator(lambda v: v if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 65535 else None)] = None
+
+
+class DeviceWanted(Frame):
+    """A Tailscale node of the owner's that tried to connect to this server before being added."""
+    tailscale_node_id: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=120)
+    tailscale_dns_name: Annotated[str | None, BeforeValidator(short_text(255))] = None
 
 
 class Report(Frame):
@@ -1078,9 +1091,27 @@ def build_identity(host):
 
 def admit(credential_id, hello):
     """Register the host and take its lease; the new epoch fences every older connection."""
+    from .session_models import RemoteaDevice
+
     with session_scope() as db:
         bot = bot_access.authorize(db, required="agents:control", credential_id=credential_id)
         gate(db, bot.owner_id)
+        device = None
+        if bot.device_id:
+            device = db.get(RemoteaDevice, bot.device_id, with_for_update=True)
+            if device is None or device.revoked_at is not None or device.kind != "server":
+                raise DomainError("ACCESS_REVOKED", "This server was removed.", 401)
+            if device.machine_id and device.machine_id != hello.server_id:
+                raise DomainError("HOST_BOUND", "This key is bound to another remotea server.", 403)
+            device.machine_id = hello.server_id
+            if hello.tailscale_node_id:
+                device.tailscale_node_id = hello.tailscale_node_id
+            if hello.tailscale_dns_name:
+                device.tailscale_dns_name = hello.tailscale_dns_name.rstrip(".").lower()
+            if hello.port is not None:
+                device.port = hello.port
+            device.last_seen_at = now()
+            device.updated_at = now()
         advisory(db, f"agent-host:{bot.owner_id}:{hello.server_id}")
         host = db.scalar(select(AgentHost).where(AgentHost.owner_id == bot.owner_id, AgentHost.server_id == hello.server_id))
         if host is None:
@@ -1115,22 +1146,33 @@ def admit(credential_id, hello):
 
 
 def successor(db, previous_id, bot):
-    """The new key is a rotation of the host's previous one: same account and name (the remotea link key)."""
+    """The new key is a rotation of the host's previous one: same account and name (the remotea link key), or
+    same machine-bound device_id (or upgrading a legacy unbound key to a machine-bound one)."""
     from .models import BotCredential
 
     previous = db.get(BotCredential, previous_id) if previous_id else None
-    return previous is None or (previous.account_id == bot.account_id and previous.name == bot.name
-                                and previous.owner_id == bot.owner_id)
+    if previous is None:
+        return True
+    if previous.account_id != bot.account_id or previous.owner_id != bot.owner_id:
+        return False
+    if bot.device_id:
+        return previous.device_id is None or previous.device_id == bot.device_id
+    return previous.device_id is None and previous.name == bot.name
 
 
 def holding(db, credential_id, host_id, epoch):
     """Re-check the key (a privileged write) and the lease before any effect of this connection."""
     from .models import BotCredential
+    from .session_models import RemoteaDevice
 
     key = db.get(BotCredential, credential_id)
     if key is not None and not enabled(db, key.owner_id):
         # Disabling also revokes the key; the host still hears that remotea was turned off.
         raise Closed(4403, "disabled", {"reason": "disabled"})
+    if key is not None and key.device_id:
+        dev = db.get(RemoteaDevice, key.device_id)
+        if dev is None or dev.revoked_at is not None:
+            raise Closed(4401, "auth failed", {"reason": "access_revoked"})
     bot = bot_access.authorize(db, required="agents:control", credential_id=credential_id)
     host = db.get(AgentHost, host_id, with_for_update=True)
     if host is None or host.owner_id != bot.owner_id or host.conn_epoch != epoch:
@@ -1327,6 +1369,7 @@ class Link:
         self.snapshots = {}
         self.closed = False
         self.caps = []
+        self.last_devices_revision: str | None = None
         # Queued effects wait until this connection's sessions.snapshot is reconciled (C08).
         self.reconciled = False
 
@@ -1484,6 +1527,16 @@ class Link:
         if kind == "doctor":
             # Malformed is acked and dropped, not refused: the host would only resend the same summary.
             return await self.effect(store_doctor, doctor_summary(frame))
+        if kind == "device.wanted":
+            from . import remotea_devices
+
+            body = DeviceWanted.model_validate(frame)
+            return await self.effect(
+                lambda db, bot, host, f: remotea_devices.record_wanted(
+                    db, bot.owner_id, host, f.tailscale_node_id, f.name, f.tailscale_dns_name
+                ),
+                body,
+            )
         if kind == "ack":
             body = Ack.model_validate(frame)
             await self.effect(lambda db, bot, host, f: acked(db, host, f), body)
@@ -1549,7 +1602,24 @@ class Link:
             return None
         return {"acked_id": identity, **echo, "ok": True, **({"outcome": outcome} if outcome is not None else {})}
 
+    async def sync_devices(self, *, force: bool = False):
+        if "devices.sync" not in self.caps or not self.owner:
+            return
+        from . import remotea_devices
+
+        def load():
+            with session_scope() as db:
+                holding(db, self.credential_id, self.host_id, self.epoch)
+                return remotea_devices.build_devices_sync(db, self.owner)
+
+        payload = await run_in_threadpool(load)
+        if force or payload["revision"] != self.last_devices_revision:
+            self.last_devices_revision = payload["revision"]
+            await self.send("devices.sync", **payload)
+
     async def tick(self):
+        await self.sync_devices()
+
         def run():
             with session_scope() as db:
                 holding(db, self.credential_id, self.host_id, self.epoch)
@@ -1630,6 +1700,7 @@ async def agent_link(websocket: WebSocket):
         await link.send("welcome", acked_id=str(frame.get("id", ""))[:100], host_id=link.host_id, conn_epoch=link.epoch,
                         server_time=now(), replay_horizon=REPLAY_HORIZON_DAYS * 86400, lease_seconds=int(LEASE.total_seconds()),
                         proto=PROTO, caps=SERVER_CAPS, max_frame=MAX_FRAME)
+        await link.sync_devices(force=True)
         receiving = waking = None
         while not link.closed:
             receiving = receiving or asyncio.ensure_future(websocket.receive())

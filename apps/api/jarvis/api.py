@@ -131,6 +131,9 @@ app.include_router(agent_link_router)
 from .remotea_routes import router as remotea_router
 
 app.include_router(remotea_router)
+from .remotea_devices import auth_router as device_auth_router
+
+app.include_router(device_auth_router)
 from . import bug_reports
 from .bug_reports import router as bug_reports_router
 

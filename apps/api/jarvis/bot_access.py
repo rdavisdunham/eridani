@@ -36,12 +36,13 @@ SCOPES = {
     "agents:control": "Link a remotea server: report live sessions, turns and status (remotea only)",
     "agents:session": "In-session agent tools for a linked task's plan and steps (remotea only)",
     "agents:read": "Read runs started from tasks: state, frozen plan, turns, questions, verdicts and commands (remotea only)",
+    "remotea:app": "List your remotea servers and manage Tailscale device access from the remotea app (personal workspace only)",
     "context:read": "Search meeting context, briefs, evidence and sources (personal workspace only)",
     "context:write": "Suggest corrections to meeting context; never approves or publishes (personal workspace only)",
     "sources:write": "Submit meeting transcripts and notes; reading them back needs context:read (personal workspace only)",
 }
 # Control scopes mutate on every use: viewers cannot hold them and each use is a write check.
-PRIVILEGED = {"agents:control", "agents:session", GOOGLE_GLASS_SCOPE}
+PRIVILEGED = {"agents:control", "agents:session", "remotea:app", GOOGLE_GLASS_SCOPE}
 # Meeting context is personal (plan_final.md section 6): keys holding these exist only in the personal workspace.
 PERSONAL_ONLY = {"context:read", "context:write", "sources:write"}
 COMMAND_SCOPES = {
@@ -195,6 +196,7 @@ def public(row):
                 "name",
                 "prefix",
                 "scopes",
+                "device_id",
                 "created_at",
                 "expires_at",
                 "revoked_at",
@@ -204,7 +206,7 @@ def public(row):
     )
 
 
-def create(db, owner, account, name, scopes, days):
+def create(db, owner, account, name, scopes, days, *, device_id=None):
     from .access import role
 
     permission = role(db, owner, account, lock=True)
@@ -226,6 +228,7 @@ def create(db, owner, account, name, scopes, days):
         token_hash=digest(token),
         prefix=token[:16],
         scopes=scopes,
+        device_id=device_id,
         expires_at=now() + timedelta(days=days),
     )
     db.add(row)

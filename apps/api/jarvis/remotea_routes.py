@@ -512,3 +512,72 @@ def draft(key: str, user: User):
 @router.put("/drafts/{key}")
 def save_draft(key: str, body: DraftInput, user: User):
     return run_routes.save_draft(key, body, user)
+
+
+# ---------------------------------------------------------------- devices & pairing
+
+
+@router.get("/pairings/{code}")
+def pairing_detail(code: Annotated[str, Path(min_length=4, max_length=32)], user: User):
+    from . import remotea_devices
+    from .db import session_scope
+
+    with session_scope() as db:
+        return remotea_devices.lookup_pairing(db, user, code)
+
+
+@router.post("/pairings/{pairing_id}/approve")
+def approve_pairing(pairing_id: UUID, user: User):
+    from . import remotea_devices
+    from .db import session_scope
+
+    with session_scope() as db:
+        return remotea_devices.approve_pairing(db, user, str(pairing_id))
+
+
+@router.post("/pairings/{pairing_id}/deny")
+def deny_pairing(pairing_id: UUID, user: User):
+    from . import remotea_devices
+    from .db import session_scope
+
+    with session_scope() as db:
+        return remotea_devices.deny_pairing(db, user, str(pairing_id))
+
+
+@router.get("/devices")
+def devices(user: User):
+    from . import remotea_devices
+    from .db import session_scope
+
+    with session_scope() as db:
+        owner_only(db, user)
+        return remotea_devices.list_devices(db, user.owner_id)
+
+
+@router.post("/devices/{device_id}/remove")
+def remove_device(device_id: UUID, user: User):
+    from . import remotea_devices
+    from .db import session_scope
+
+    with session_scope() as db:
+        return remotea_devices.remove_device(db, user, str(device_id))
+
+
+@router.post("/wanted/{wanted_id}/approve")
+def approve_wanted(wanted_id: UUID, user: User):
+    from . import remotea_devices
+    from .db import session_scope
+
+    with session_scope() as db:
+        owner_only(db, user)
+        return remotea_devices.approve_wanted(db, user.owner_id, user.account_id, str(wanted_id))
+
+
+@router.post("/wanted/{wanted_id}/dismiss")
+def dismiss_wanted(wanted_id: UUID, user: User):
+    from . import remotea_devices
+    from .db import session_scope
+
+    with session_scope() as db:
+        owner_only(db, user)
+        return remotea_devices.dismiss_wanted(db, user.owner_id, str(wanted_id))

@@ -29,6 +29,7 @@ import { chatByDefault, conversationEntries, drawerStatus, useRunView } from "./
 import { StageHeader, StageSection, StepList, VerifyCriteria } from "./RunStages";
 import { openSections, planSummary, recoveryShown, runStage, runSummary, sectionAttention, toggleSections, verifySummary } from "./run-stages";
 import { RemoteaReadiness, SetupCodeBox } from "./RemoteaSetup";
+import { RemoteaDevicesSection } from "./RemoteaDevicesSection";
 import { WorktreeMaintenance } from "./WorktreeMaintenance";
 import { SwarmList } from "./Swarm";
 import { RunStopCard } from "./RunStopCard";
@@ -299,6 +300,7 @@ export function RemoteaSettings({ readOnly, onChanged }: { readOnly: boolean; on
       {!readOnly && <div className="settings-form-actions">
         <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => void change("/remotea/setup-code", {})}>New setup code</button>
       </div>}
+      <RemoteaDevicesSection readOnly={readOnly} onChanged={() => { onChanged(); refresh(); }}/>
       <RemoteaReadiness/>
       <MigrationSettings readOnly={readOnly}/>
       {token && <details className="remotea-older-key" open={!code}>

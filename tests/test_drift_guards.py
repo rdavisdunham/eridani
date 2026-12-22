@@ -289,7 +289,7 @@ def test_settings_can_grant_every_bot_scope_but_the_link_key():
     extra = set(strings(found(r"export function permissionScopes(.*?)\n}", source, "permissionScopes")))
     grantable = {f"{g}:{level}" for g in groups for level in ("read", "write")} | {s for s in extra if ":" in s}
     assert grantable <= set(SCOPES), sorted(grantable - set(SCOPES))
-    assert set(SCOPES) - grantable == {"agents:control"}, sorted(set(SCOPES) - grantable)
+    assert set(SCOPES) - grantable == {"agents:control", "remotea:app"}, sorted(set(SCOPES) - grantable)
 
 
 def test_external_record_kinds_and_mcp_reads_agree():

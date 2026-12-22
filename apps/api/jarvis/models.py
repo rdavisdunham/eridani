@@ -740,6 +740,7 @@ class BotCredential(Base):
     rate_window: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     rate_count: Mapped[int] = mapped_column(Integer, default=0)
     glass_live_ticket: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    device_id: Mapped[str | None] = mapped_column(ForeignKey("remotea_devices.id", ondelete="SET NULL"), index=True)
 
 # Register configurable planner tables with the shared metadata.
 from .structure_models import (StructureSchema, StructureProposal, StructureRecord, StructureLink, FieldUnderstanding, RoutingObservation, RoutingPattern, RoutingReview, RecordOverview, RecordOverviewState, PersonBucketLink)  # noqa: E402,F401
@@ -748,7 +749,18 @@ from .search_models import SearchDocument, SearchIndexState, SearchPreference, S
 
 from .note_list_models import NoteList, NoteOrganization, NoteEntrySource  # noqa: E402,F401
 
-from .session_models import AgentSession, AgentSessionRule, AgentHost, AgentCommand, AgentTurn, AgentQuestion, AgentParity  # noqa: E402,F401
+from .session_models import (  # noqa: E402,F401
+    AgentCommand,
+    AgentHost,
+    AgentParity,
+    AgentQuestion,
+    AgentSession,
+    AgentSessionRule,
+    AgentTurn,
+    RemoteaDevice,
+    RemoteaPairing,
+    RemoteaWantedDevice,
+)
 
 from .setup_models import SetupSession, OrganizationProposal  # noqa: E402,F401
 

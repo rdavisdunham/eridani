@@ -393,6 +393,45 @@ async def session_search(identity: Bot, query: Annotated[sessions.Listing, Query
     return await run_in_threadpool(sessions.search, owner, query, reveal=reveal)
 
 
+@external.get("/remotea/servers")
+def remotea_app_servers(identity: Bot):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        bot = bot_access.authorize(db, required="remotea:app")
+        return remotea_devices.list_servers_for_app(db, bot)
+
+
+@external.get("/remotea/devices")
+def remotea_app_devices(identity: Bot):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        bot = bot_access.authorize(db, required="remotea:app")
+        remotea_devices._active_device_for_bot(db, bot)
+        return remotea_devices.list_devices(db, bot.owner_id)
+
+
+@external.post("/remotea/wanted/{wanted_id}/approve")
+def remotea_app_approve_wanted(wanted_id: UUID, identity: Bot):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        bot = bot_access.authorize(db, required="remotea:app", write=True)
+        remotea_devices._active_device_for_bot(db, bot)
+        return remotea_devices.approve_wanted(db, bot.owner_id, bot.account_id, str(wanted_id))
+
+
+@external.post("/remotea/wanted/{wanted_id}/dismiss")
+def remotea_app_dismiss_wanted(wanted_id: UUID, identity: Bot):
+    from . import remotea_devices
+
+    with session_scope() as db:
+        bot = bot_access.authorize(db, required="remotea:app", write=True)
+        remotea_devices._active_device_for_bot(db, bot)
+        return remotea_devices.dismiss_wanted(db, bot.owner_id, str(wanted_id))
+
+
 from .context.routes import router as context_router  # noqa: E402 (registration point)
 
 external.include_router(context_router)

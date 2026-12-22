@@ -112,10 +112,10 @@ def test_remotea_routes_split_parity_and_no_duplicate_routes():
         if isinstance(r, APIRoute)
         for m in sorted(r.methods)
     ]
-    assert len(mounted) == 85
+    assert len(mounted) == 92
     assert len(mounted) == len(set(mounted))
     assert sorted(mounted) == sorted(subrouter_routes)
-    assert len([r for r in remotea_host_routes.router.routes if isinstance(r, APIRoute)]) == 31
+    assert len([r for r in remotea_host_routes.router.routes if isinstance(r, APIRoute)]) == 38
     assert len([r for r in remotea_run_routes.router.routes if isinstance(r, APIRoute)]) == 54
 
     for name in (

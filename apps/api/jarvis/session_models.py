@@ -599,3 +599,64 @@ class AgentSwarm(Base):
     planner: Mapped[dict] = mapped_column(JSONB, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class RemoteaDevice(Base):
+    """An approved machine (server or app) bound to one owner's personal workspace and Tailscale node."""
+    __tablename__ = "remotea_devices"
+    __table_args__ = (
+        Index("ix_remotea_devices_owner_tailscale", "owner_id", "tailscale_node_id"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(String(100), index=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("user_accounts.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # "server" | "app"
+    name: Mapped[str] = mapped_column(String(120))
+    machine_id: Mapped[str | None] = mapped_column(String(120))
+    tailscale_node_id: Mapped[str | None] = mapped_column(String(120))
+    tailscale_dns_name: Mapped[str | None] = mapped_column(String(255))
+    port: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RemoteaPairing(Base):
+    """A short-lived device-approval request created before sign-in; keys are minted only at collection."""
+    __tablename__ = "remotea_pairings"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    device_code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_code: Mapped[str] = mapped_column(String(16), index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # "server" | "app"
+    name: Mapped[str] = mapped_column(String(120))
+    machine_id: Mapped[str | None] = mapped_column(String(120))
+    tailscale_node_id: Mapped[str | None] = mapped_column(String(120))
+    tailscale_dns_name: Mapped[str | None] = mapped_column(String(255))
+    port: Mapped[int | None] = mapped_column(Integer)
+    client_ip: Mapped[str | None] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(20), default="pending", server_default="pending")
+    owner_id: Mapped[str | None] = mapped_column(String(100))
+    account_id: Mapped[str | None] = mapped_column(String(100))
+    device_id: Mapped[str | None] = mapped_column(ForeignKey("remotea_devices.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    collected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RemoteaWantedDevice(Base):
+    """A Tailscale node of the owner's that tried to connect to a linked server before being added."""
+    __tablename__ = "remotea_wanted_devices"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "tailscale_node_id", name="uq_remotea_wanted_owner_node"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    owner_id: Mapped[str] = mapped_column(String(100), index=True)
+    host_id: Mapped[str | None] = mapped_column(ForeignKey("agent_hosts.id", ondelete="SET NULL"))
+    tailscale_node_id: Mapped[str] = mapped_column(String(120))
+    name: Mapped[str] = mapped_column(String(120))
+    tailscale_dns_name: Mapped[str | None] = mapped_column(String(255))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

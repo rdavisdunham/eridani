@@ -863,6 +863,20 @@
     },
     {
       "method": "POST",
+      "path": "/api/v1/auth/device/collect",
+      "handler": "pair_collect",
+      "source": "apps/api/jarvis/remotea_devices.py",
+      "feature": "accounts"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/device/start",
+      "handler": "pair_start",
+      "source": "apps/api/jarvis/remotea_devices.py",
+      "feature": "accounts"
+    },
+    {
+      "method": "POST",
       "path": "/api/v1/auth/google/start",
       "handler": "start",
       "source": "apps/api/jarvis/google_routes.py",
@@ -1548,6 +1562,34 @@
       "feature": "external_agents"
     },
     {
+      "method": "GET",
+      "path": "/api/v1/external/remotea/devices",
+      "handler": "remotea_app_devices",
+      "source": "apps/api/jarvis/external_routes.py",
+      "feature": "external_agents"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/external/remotea/servers",
+      "handler": "remotea_app_servers",
+      "source": "apps/api/jarvis/external_routes.py",
+      "feature": "external_agents"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/external/remotea/wanted/{wanted_id}/approve",
+      "handler": "remotea_app_approve_wanted",
+      "source": "apps/api/jarvis/external_routes.py",
+      "feature": "external_agents"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/external/remotea/wanted/{wanted_id}/dismiss",
+      "handler": "remotea_app_dismiss_wanted",
+      "source": "apps/api/jarvis/external_routes.py",
+      "feature": "external_agents"
+    },
+    {
       "method": "POST",
       "path": "/api/v1/external/requests",
       "handler": "submit",
@@ -2024,6 +2066,20 @@
       "feature": "agent_control"
     },
     {
+      "method": "GET",
+      "path": "/api/v1/remotea/devices",
+      "handler": "devices",
+      "source": "apps/api/jarvis/remotea_routes.py",
+      "feature": "agent_control"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/remotea/devices/{device_id}/remove",
+      "handler": "remove_device",
+      "source": "apps/api/jarvis/remotea_routes.py",
+      "feature": "agent_control"
+    },
+    {
       "method": "POST",
       "path": "/api/v1/remotea/disable",
       "handler": "disable",
@@ -2104,6 +2160,27 @@
       "method": "GET",
       "path": "/api/v1/remotea/model-catalog",
       "handler": "model_catalog",
+      "source": "apps/api/jarvis/remotea_routes.py",
+      "feature": "agent_control"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/remotea/pairings/{code}",
+      "handler": "pairing_detail",
+      "source": "apps/api/jarvis/remotea_routes.py",
+      "feature": "agent_control"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/remotea/pairings/{pairing_id}/approve",
+      "handler": "approve_pairing",
+      "source": "apps/api/jarvis/remotea_routes.py",
+      "feature": "agent_control"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/remotea/pairings/{pairing_id}/deny",
+      "handler": "deny_pairing",
       "source": "apps/api/jarvis/remotea_routes.py",
       "feature": "agent_control"
     },
@@ -2559,6 +2636,20 @@
       "method": "GET",
       "path": "/api/v1/remotea/unmerged",
       "handler": "unmerged",
+      "source": "apps/api/jarvis/remotea_routes.py",
+      "feature": "agent_control"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/remotea/wanted/{wanted_id}/approve",
+      "handler": "approve_wanted",
+      "source": "apps/api/jarvis/remotea_routes.py",
+      "feature": "agent_control"
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/remotea/wanted/{wanted_id}/dismiss",
+      "handler": "dismiss_wanted",
       "source": "apps/api/jarvis/remotea_routes.py",
       "feature": "agent_control"
     },

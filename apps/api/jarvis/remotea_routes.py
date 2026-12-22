@@ -512,3 +512,41 @@ def draft(key: str, user: User):
 @router.put("/drafts/{key}")
 def save_draft(key: str, body: DraftInput, user: User):
     return run_routes.save_draft(key, body, user)
+
+
+# ---------------------------------------------------------------- devices & pairing
+
+
+@router.get("/pairings/{code}")
+def pairing_detail(code: Annotated[str, Path(min_length=4, max_length=32)], user: User):
+    return host_routes.pairing_detail(user, code)
+
+
+@router.post("/pairings/{pairing_id}/approve")
+def approve_pairing(pairing_id: UUID, user: User):
+    return host_routes.approve_pairing(pairing_id, user)
+
+
+@router.post("/pairings/{pairing_id}/deny")
+def deny_pairing(pairing_id: UUID, user: User):
+    return host_routes.deny_pairing(pairing_id, user)
+
+
+@router.get("/devices")
+def devices(user: User):
+    return host_routes.devices(user)
+
+
+@router.post("/devices/{device_id}/remove")
+def remove_device(device_id: UUID, user: User):
+    return host_routes.remove_device(device_id, user)
+
+
+@router.post("/wanted/{wanted_id}/approve")
+def approve_wanted(wanted_id: UUID, user: User):
+    return host_routes.approve_wanted(wanted_id, user)
+
+
+@router.post("/wanted/{wanted_id}/dismiss")
+def dismiss_wanted(wanted_id: UUID, user: User):
+    return host_routes.dismiss_wanted(wanted_id, user)

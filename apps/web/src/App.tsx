@@ -32,6 +32,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { FinishedToday } from "./FinishedToday";
 import { useListFinish } from "./list-finish";
 import { LoginScreen } from "./LoginScreen";
+import { DevicePairView } from "./DevicePairView";
 import { MemoryView } from "./MemoryView";
 import type { NeedsYouOpen } from "./needs-you-model";
 import { blankNote, NotesPage, type NoteRecord } from "./Notes";
@@ -277,6 +278,10 @@ export default function App() {
   const [dailyFinished, setDailyFinished] = useState<Task[]>([]);
   const [googleLogin, setGoogleLogin] = useState(false);
   const [pairingLogin, setPairingLogin] = useState(false);
+  const [pairCode, setPairCode] = useState<string | null>(() => {
+    const raw = new URLSearchParams(location.search).get("pair");
+    return raw && /^[A-Za-z0-9-]{4,32}$/.test(raw) ? raw : null;
+  });
   const [googleEvent, setGoogleEvent] = useState<CalendarEntry | null>(null);
   const [noteEditor, setNoteEditor] = useState<NoteRecord | null>(null);
   const [noteRevision, setNoteRevision] = useState(0);
@@ -1096,6 +1101,7 @@ export default function App() {
   if (remotea.panel.run) navigationUrl.searchParams.set("run", remotea.panel.run); else navigationUrl.searchParams.delete("run");
   if (view === "meetings" && meetingSource) navigationUrl.searchParams.set("source", meetingSource); else navigationUrl.searchParams.delete("source");
   if (view === "person" && personActor) navigationUrl.searchParams.set("actor", personActor); else navigationUrl.searchParams.delete("actor");
+  if (pairCode) navigationUrl.searchParams.set("pair", pairCode); else navigationUrl.searchParams.delete("pair");
   const openRecord = editors.summary?.record_id ? editors.summary.kind + ":" + editors.summary.record_id : null;
   useEffect(() => {
     if (boot) recordNavigation(view, remotea.panel.run, navigationUrl.pathname + navigationUrl.search);
@@ -1175,6 +1181,20 @@ export default function App() {
         error={error}
         setError={setError}
         onSignIn={signIn}
+      />
+    );
+  }
+  if (pairCode) {
+    return (
+      <DevicePairView
+        code={pairCode}
+        onDone={() => setPairCode(null)}
+        onOpenSettings={() => {
+          setPairCode(null);
+          setView("settings");
+          setSettingsSection("integrations");
+          setConnectionTab("remotea");
+        }}
       />
     );
   }
